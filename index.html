@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#4a3326">
+  <title>Marginalia — your cozy study nook</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="auth-screen" class="auth-screen">
+    <form id="auth-form" class="auth-card">
+      <div class="brand-mark">📚</div>
+      <p class="eyebrow">A quiet place to grow</p>
+      <h1>Welcome to Marginalia</h1>
+      <p class="muted">Make a little room for what you're learning.</p>
+      <label for="student-name">Your name</label>
+      <input id="student-name" name="name" autocomplete="name" placeholder="e.g. Mia" required maxlength="40">
+      <button class="button primary wide" type="submit">Enter your library</button>
+      <small class="muted">This starter version saves your library in this browser.</small>
+    </form>
+  </div>
+  <div id="app" class="app hidden">
+    <aside class="sidebar">
+      <a class="brand" href="#" data-view="library"><span>📚</span><span><b>Marginalia</b><small>your cozy study nook</small></span></a>
+      <p class="eyebrow">YOUR SPACE</p>
+      <nav id="navigation">
+        <button class="nav-link active" data-view="library">⌂ <span>My library</span></button>
+        <button class="nav-link" data-view="vision">✿ <span>Vision board</span></button>
+        <button class="nav-link" data-view="checkout">▤ <span>Checkout card</span></button>
+        <button class="nav-link" data-view="community">♡ <span>Community room</span></button>
+        <button class="nav-link" data-view="resources">✎ <span>Study resources</span></button>
+      </nav>
+      <div class="sidebar-quote">“A little progress each day adds up to big results.”</div>
+      <button id="sign-out" class="nav-link sign-out">↪ <span>Sign out</span></button>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div><p id="today-label" class="eyebrow"></p><h1 id="page-title">My library</h1></div>
+        <div class="top-actions">
+          <button id="bell-button" class="icon-button" aria-label="Open notification postcards">🔔<span id="bell-count" class="badge">0</span></button>
+          <span id="user-avatar" class="avatar">🌷</span>
+          <span id="user-name"></span>
+        </div>
+      </header>
+      <div id="page-content"></div>
+    </main>
+  </div>
+  <dialog id="modal"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>
