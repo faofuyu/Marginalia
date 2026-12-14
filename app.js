@@ -152,7 +152,7 @@ function render() {
   if (activeSubjectId) content.innerHTML = renderBook(activeSubjectId);
   else if (activeView === "library") content.innerHTML = renderLibrary();
   else if (activeView === "vision") content.innerHTML = renderVisionBoard();
-  else if (activeView === "checkout") content.innerHTML = renderCheckout();
+  else if (activeView === "checkout") content.innerHTML = renderCheckoutHistory();
   else if (activeView === "community") content.innerHTML = renderCommunity();
   else content.innerHTML = renderResources();
   bindPageEvents();
@@ -180,7 +180,7 @@ function renderLibrary() {
     <section class="stack">
       <div class="card welcome ${state.bannerImage ? "has-image" : ""}">
         ${state.bannerImage ? `<img class="custom-image" src="${state.bannerImage}" alt="">` : ""}
-        <button class="button secondary small" data-action="banner-image" style="position:absolute;right:12px;top:12px">Change picture</button>
+        <button class="button secondary small" data-action="banner-image" style="position:absolute;z-index:3;right:12px;top:12px">Change picture</button>
         <h2>Your little corner of focus</h2><p>Every page you turn is a step toward where you want to be. Ready for a cozy study session?</p>
         <button class="button" data-action="start-session">Start a study session →</button>
       </div>
@@ -222,6 +222,21 @@ function renderCheckoutFace() {
       <button class="button secondary small flip-control" data-action="flip-checkout">Flip card ↻</button>
     </div>
   </div></section>`;
+}
+
+function renderCheckoutHistory() {
+  const sessions = state.sessions.slice().reverse();
+  const totalMinutes = state.sessions.reduce((total, session) => total + (Number(session.duration) || 0), 0);
+  const filter = `<label class="field">Filter by subject <select id="session-filter"><option value="">All subjects</option>${state.subjects.map(subject => `<option value="${escapeHtml(subject.id)}">${escapeHtml(subject.name)}</option>`).join("")}</select></label>`;
+  const rows = sessions.map(session => `<article class="card pad session-history-item" data-subject="${escapeHtml(session.subjectId || "")}">
+    <div class="section-head"><div><h3>${escapeHtml(subjectById(session.subjectId)?.name || session.subjectName || "Study session")}</h3><span class="muted">${escapeHtml(session.date || "Date not recorded")} · ${escapeHtml(session.method || "Independent study")}</span></div><strong>${escapeHtml(session.durationText || `${session.duration || 0} min`)}</strong></div>
+    ${session.reflection ? `<div class="note">${escapeHtml(session.reflection)}</div>` : ""}
+  </article>`).join("");
+  return `<section class="card pad"><div class="section-head"><div><h2>Your Quiet Hours Slip</h2><p class="muted">Every finished study session is saved here on this device.</p></div><button class="button secondary small" data-action="export-sessions">Download history</button></div>
+    <div class="chips" style="margin-bottom:16px"><span class="chip">${sessions.length} sessions</span><span class="chip">${totalMinutes} total minutes</span><span class="chip">Most used: ${escapeHtml(mostUsedMethod()[0])}</span></div>
+    ${filter}
+    <div id="session-history">${rows || `<p class="muted">No study sessions yet. Start a session from My Library and your checkout slip will fill in here.</p>`}</div>
+  </section>`;
 }
 
 function renderSoundControls() {
@@ -387,7 +402,7 @@ function startSession(subjectId, method, pomodoro) {
     const duration = Math.max(1, Math.round((Date.now() - startedAt) / 60000));
     const reflection = dialog.querySelector("#session-reflection").value.trim();
     const subject = subjectById(subjectId);
-    state.sessions.push({ subjectId, subjectName: subject?.name || "Study session", method, duration, durationText: `${duration} min`, date: new Date().toLocaleDateString() });
+    state.sessions.push({ subjectId, subjectName: subject?.name || "Study session", method, duration, durationText: `${duration} min`, date: new Date().toLocaleDateString(), reflection });
     if (reflection) state.reflections.push({ subject: subject?.name || "Study session", text: reflection, date: new Date().toLocaleDateString() });
     save();
     clearInterval(sessionTimer);
@@ -422,22 +437,35 @@ function openSubjectForm(existing = null) {
   });
 }
 
+async function prepareImage(file) {
+  if (!file.type.startsWith("image/")) throw new Error("Choose an image file.");
+  if (file.size > 20 * 1024 * 1024) throw new Error("Choose an image smaller than 20 MB.");
+  const bitmap = await createImageBitmap(file);
+  const maxDimension = 1400;
+  const scale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("This browser can't prepare the image.");
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL("image/jpeg", .78);
+}
+
 function uploadImage(onLoad, accept = "image/*") {
   const input = document.createElement("input");
   input.type = "file";
   input.accept = accept;
-  input.addEventListener("change", () => {
+  input.addEventListener("change", async () => {
     const file = input.files?.[0];
     if (!file) return;
     if (file.type.startsWith("image/")) {
-      if (file.size > 1_500_000) {
-        notify("Please choose an image smaller than 1.5 MB for this browser-saved prototype.");
-        return;
+      try {
+        onLoad(await prepareImage(file));
+      } catch (error) {
+        notify(error instanceof Error ? error.message : "Could not read that image.");
       }
-      const reader = new FileReader();
-      reader.addEventListener("load", () => onLoad(String(reader.result)));
-      reader.addEventListener("error", () => notify("Could not read that image."));
-      reader.readAsDataURL(file);
     } else if (file.type === "text/plain" || file.name.endsWith(".md")) {
       const reader = new FileReader();
       reader.addEventListener("load", () => onLoad(escapeHtml(String(reader.result)).replace(/\n/g, "<br>")));
@@ -514,11 +542,13 @@ function openAssignmentForm() {
 }
 
 function openClassroomSettings() {
-  const rows = ["Google Classroom", "Schoology", "Other platform"].map(platform => `<div class="setting-row"><div><strong>${platform}</strong><small class="muted">${state.linkedPlatforms.includes(platform) ? "Not connected in this demo" : "Connect with your school's permission"}</small></div><button class="button secondary small" data-connect="${platform}">${state.linkedPlatforms.includes(platform) ? "Disconnect" : "Connect"}</button></div>`).join("");
-  const dialog = openDialog("Classroom links", `<p>Assignment syncing needs secure OAuth integrations and school authorization. No passwords or tokens are stored in this starter.</p>${rows}<div class="flex"><button class="button" data-close-dialog>Done</button></div>`);
-  dialog.querySelectorAll("[data-connect]").forEach(button => button.addEventListener("click", () => {
-    notify("A secure classroom integration must be configured before connecting accounts.");
-  }));
+  const platforms = [
+    ["Google Classroom", "https://developers.google.com/classroom/guides/auth"],
+    ["Schoology", "https://developers.schoology.com/"],
+    ["Other platform", "https://developers.google.com/identity/protocols/oauth2"]
+  ];
+  const rows = platforms.map(([platform, url]) => `<div class="setting-row"><div><strong>${platform}</strong><small class="muted">Integration not configured for this site</small></div><a class="button secondary small" href="${url}" target="_blank" rel="noopener noreferrer">Setup guide ↗</a></div>`).join("");
+  openDialog("Classroom links", `<p>Live assignment syncing isn't enabled yet. It requires a registered OAuth app for each platform and a secure server to protect credentials and handle provider callbacks. This static site cannot safely connect school accounts on its own.</p>${rows}<p class="muted">No account password or access token is requested or stored by Marginalia.</p><div class="flex"><button class="button" data-close-dialog>Done</button></div>`);
 }
 
 function openRoomForm() {
@@ -613,6 +643,26 @@ function bindPageEvents() {
   content.querySelectorAll("[data-stamp]").forEach(button => button.addEventListener("click", () => notify(`Encouragement sent: ${button.dataset.stamp}`)));
   content.querySelector("#resource-filter")?.addEventListener("change", event => {
     content.querySelectorAll("[data-exam]").forEach(card => { card.hidden = event.target.value !== "All exams" && card.dataset.exam !== event.target.value; });
+  });
+  content.querySelector("#session-filter")?.addEventListener("change", event => {
+    content.querySelectorAll(".session-history-item").forEach(item => {
+      item.hidden = Boolean(event.target.value) && item.dataset.subject !== event.target.value;
+    });
+  });
+  content.querySelector("[data-action='export-sessions']")?.addEventListener("click", () => {
+    const csvRows = [["Date", "Subject", "Duration", "Method", "Reflection"], ...state.sessions.map(session => [
+      session.date || "",
+      subjectById(session.subjectId)?.name || session.subjectName || "",
+      session.durationText || `${session.duration || 0} min`,
+      session.method || "",
+      session.reflection || ""
+    ])];
+    const csv = csvRows.map(row => row.map(value => `"${String(value).replaceAll('"', '""')}"`).join(",")).join("\r\n");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    link.download = "marginalia-study-history.csv";
+    link.click();
+    URL.revokeObjectURL(link.href);
   });
   content.querySelector("#daily-form")?.addEventListener("submit", event => {
     event.preventDefault();

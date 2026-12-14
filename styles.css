@@ -55,6 +55,7 @@ h3 { font-size: 17px; }
 .welcome { position: relative; min-height: 162px; overflow: hidden; padding: 23px 26px; background: linear-gradient(110deg,#f8edd9 0 64%,#e8d2b2); }
 .welcome:after { content: "✧"; position: absolute; top: 5px; right: 28px; color: #a27a4f; opacity: .36; font-size: 125px; pointer-events: none; }
 .welcome h2,.welcome p,.welcome button { position: relative; z-index: 1; }
+.welcome [data-action="banner-image"] { position: absolute !important; z-index: 2 !important; top: 12px; right: 12px; }
 .welcome p { max-width: 440px; margin: 7px 0 14px; color: #78665e; }
 .custom-image { position: absolute; z-index: 0; inset: 0 0 0 auto; width: 35%; height: 100%; object-fit: cover; mask-image: linear-gradient(90deg,transparent,#000 35%); }
 .welcome.has-image:after { content: none; }
