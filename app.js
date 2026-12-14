@@ -17,7 +17,30 @@ const RESOURCES = [
   { exam: "AP Exams", title: "AP course and exam pages", detail: "Explore AP subjects, exam information, and sample questions.", url: "https://apstudents.collegeboard.org/" },
   { exam: "General", title: "Build a steady study routine", detail: "Plan review sessions and leave room for breaks.", url: "https://www.edutopia.org/article/strategies-students-self-regulated-learning/" }
 ];
-const state = loadState();
+const emptyState = () => ({
+  user: "",
+  dailyTime: "09:00",
+  dailyReminderEnabled: false,
+  dailyPingDate: "",
+  subjects: [],
+  sessions: [],
+  selectedMethods: [],
+  notes: {},
+  boardItems: [],
+  boardImage: "",
+  bannerImage: "",
+  reflections: [],
+  shareProgress: false,
+  customStamps: [],
+  friendRequests: [],
+  room: { name: "Quiet Study Hall", noChat: false },
+  assignments: [],
+  linkedPlatforms: []
+});
+let state = emptyState();
+let activeAuthUser = null;
+let authClient = null;
+let authMode = "signin";
 let activeView = "library";
 let activeSubjectId = null;
 let sessionTimer = null;
@@ -29,38 +52,20 @@ let recorderStream = null;
 let speechRecognition = null;
 let toastTimer = null;
 
-function loadState() {
+function loadState(userId) {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
-    return {
-      user: saved.user || "",
-      dailyTime: saved.dailyTime || "09:00",
-      dailyReminderEnabled: Boolean(saved.dailyReminderEnabled),
-      dailyPingDate: saved.dailyPingDate || "",
-      subjects: Array.isArray(saved.subjects) ? saved.subjects : [],
-      sessions: Array.isArray(saved.sessions) ? saved.sessions : [],
-      selectedMethods: Array.isArray(saved.selectedMethods) ? saved.selectedMethods : [],
-      notes: saved.notes && typeof saved.notes === "object" ? saved.notes : {},
-      boardItems: Array.isArray(saved.boardItems) ? saved.boardItems : [],
-      boardImage: saved.boardImage || "",
-      bannerImage: saved.bannerImage || "",
-      reflections: Array.isArray(saved.reflections) ? saved.reflections : [],
-      shareProgress: Boolean(saved.shareProgress),
-      customStamps: Array.isArray(saved.customStamps) ? saved.customStamps : [],
-      friendRequests: Array.isArray(saved.friendRequests) ? saved.friendRequests : [],
-      room: saved.room || { name: "Quiet Study Hall", noChat: false },
-      assignments: Array.isArray(saved.assignments) ? saved.assignments : [],
-      linkedPlatforms: Array.isArray(saved.linkedPlatforms) ? saved.linkedPlatforms : []
-    };
+    const saved = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:${userId}`) || "{}");
+    return { ...emptyState(), ...saved, user: saved.user || "" };
   } catch (error) {
     console.error("Could not load Marginalia data.", error);
-    return { user: "", subjects: [], sessions: [], selectedMethods: [], notes: {}, boardItems: [], boardImage: "", bannerImage: "", reflections: [], customStamps: [], friendRequests: [], room: { name: "Quiet Study Hall", noChat: false }, assignments: [], linkedPlatforms: [] };
+    return emptyState();
   }
 }
 
 function save() {
+  if (!activeAuthUser) return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(`${STORAGE_KEY}:${activeAuthUser.id}`, JSON.stringify(state));
   } catch (error) {
     console.error("Could not save Marginalia data.", error);
     notify("Couldn't save changes in this browser. Check available storage.");
@@ -124,16 +129,34 @@ function dateLabel(date = new Date()) {
   return new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(date);
 }
 
-function setSessionUser(name) {
-  state.user = name.trim();
-  save();
-  sessionStorage.setItem(`${STORAGE_KEY}-active-user`, state.user);
+async function setAuthenticatedUser(user, isNewAccount = false, showLoginCheckin = true) {
+  const { data: profile, error } = await authClient
+    .from("profiles")
+    .select("username, display_name")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (error || !profile) {
+    console.error("Could not load the account profile.", error);
+    await authClient.auth.signOut();
+    showAuthMessage("Your profile isn't set up yet. Run the Supabase SQL setup from the README, then try again.");
+    return;
+  }
+  activeAuthUser = user;
+  state = loadState(user.id);
+  state.user = profile.display_name;
   document.getElementById("auth-screen").classList.add("hidden");
   document.getElementById("app").classList.remove("hidden");
-  document.getElementById("user-name").textContent = state.user;
-  document.getElementById("user-avatar").textContent = state.user.charAt(0).toUpperCase() || "🌷";
+  document.getElementById("user-name").textContent = profile.display_name;
+  document.getElementById("user-avatar").textContent = profile.display_name.charAt(0).toUpperCase() || "🌷";
   document.getElementById("today-label").textContent = dateLabel();
   render();
+  if (showLoginCheckin) openCheckin(isNewAccount ? "signup" : null);
+}
+
+function showAuthMessage(message, isError = true) {
+  const element = document.getElementById("auth-message");
+  element.textContent = message;
+  element.classList.toggle("success", !isError);
 }
 
 function setView(view) {
@@ -840,26 +863,123 @@ async function startRecording() {
   }
 }
 
-document.getElementById("auth-form").addEventListener("submit", event => {
+function setAuthMode(mode) {
+  authMode = mode;
+  const isSignup = mode === "signup";
+  const fields = document.getElementById("signup-fields");
+  fields.classList.toggle("hidden", !isSignup);
+  document.getElementById("student-name").required = isSignup;
+  document.getElementById("student-username").required = isSignup;
+  document.getElementById("student-password").autocomplete = isSignup ? "new-password" : "current-password";
+  document.getElementById("auth-submit").textContent = isSignup ? "Create account" : "Sign in";
+  document.querySelectorAll("[data-auth-mode]").forEach(button => button.classList.toggle("active", button.dataset.authMode === mode));
+  showAuthMessage("");
+}
+
+async function submitAuth(event) {
   event.preventDefault();
-  const name = new FormData(event.currentTarget).get("name").trim();
-  const firstLogin = name !== state.user;
-  setSessionUser(name);
-  openCheckin(firstLogin ? "signup" : null);
-});
-document.getElementById("sign-out").addEventListener("click", () => {
-  sessionStorage.removeItem(`${STORAGE_KEY}-active-user`);
+  if (!authClient) {
+    showAuthMessage("Sign-in is unavailable until Supabase is configured. Follow the setup steps in README.md.");
+    return;
+  }
+  const form = event.currentTarget;
+  const data = new FormData(form);
+  const email = String(data.get("email") || "").trim().toLowerCase();
+  const password = String(data.get("password") || "");
+  const submitButton = document.getElementById("auth-submit");
+  submitButton.disabled = true;
+  showAuthMessage(authMode === "signup" ? "Creating your account…" : "Signing in…", false);
+  try {
+    if (authMode === "signup") {
+      const name = String(data.get("name") || "").trim();
+      const username = String(data.get("username") || "").trim().toLowerCase();
+      if (!/^[a-z0-9_]{3,24}$/.test(username)) {
+        showAuthMessage("Choose a username with 3–24 letters, numbers, or underscores.");
+        return;
+      }
+      const { data: result, error } = await authClient.auth.signUp({
+        email,
+        password,
+        options: {
+          data: { display_name: name, username },
+          emailRedirectTo: `${location.origin}${location.pathname}`
+        }
+      });
+      if (error) throw error;
+      if (result.session) {
+        await setAuthenticatedUser(result.user, true);
+      } else {
+        setAuthMode("signin");
+        showAuthMessage("Account created. Check your email to confirm it, then sign in.", false);
+      }
+    } else {
+      const { data: result, error } = await authClient.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+      await setAuthenticatedUser(result.user);
+    }
+  } catch (error) {
+    console.error("Authentication request failed.", error);
+    showAuthMessage(error instanceof Error ? error.message : "Could not authenticate. Please try again.");
+  } finally {
+    submitButton.disabled = false;
+  }
+}
+
+async function signOut() {
+  if (!authClient) return;
+  const { error } = await authClient.auth.signOut();
+  if (error) {
+    console.error("Could not sign out.", error);
+    notify("Sign out failed. Please try again.");
+    return;
+  }
+  activeAuthUser = null;
+  state = emptyState();
+  activeSubjectId = null;
   document.getElementById("app").classList.add("hidden");
   document.getElementById("auth-screen").classList.remove("hidden");
-  document.getElementById("student-name").value = "";
-});
+  document.getElementById("auth-form").reset();
+  setAuthMode("signin");
+}
+
+async function initializeAuth() {
+  const config = window.MARGINALIA_SUPABASE_CONFIG;
+  if (!window.supabase?.createClient || !config?.url || !config?.anonKey) {
+    document.getElementById("auth-submit").disabled = true;
+    document.getElementById("auth-setup-hint").classList.remove("hidden");
+    showAuthMessage("Add your Supabase project URL and publishable anon key to auth-config.js to enable sign-in.");
+    return;
+  }
+  authClient = window.supabase.createClient(config.url, config.anonKey, {
+    auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: true }
+  });
+  authClient.auth.onAuthStateChange(event => {
+    if (event === "SIGNED_OUT" && activeAuthUser) {
+      activeAuthUser = null;
+      state = emptyState();
+      document.getElementById("app").classList.add("hidden");
+      document.getElementById("auth-screen").classList.remove("hidden");
+    }
+  });
+  try {
+    const { data, error } = await authClient.auth.getSession();
+    if (error) throw error;
+    if (data.session) await setAuthenticatedUser(data.session.user, false, false);
+  } catch (error) {
+    console.error("Could not restore the Supabase session.", error);
+    showAuthMessage("Couldn't restore your sign-in session. Please sign in again.");
+  }
+}
+
+document.querySelectorAll("[data-auth-mode]").forEach(button => button.addEventListener("click", () => setAuthMode(button.dataset.authMode)));
+document.getElementById("auth-form").addEventListener("submit", submitAuth);
+document.getElementById("sign-out").addEventListener("click", signOut);
 document.getElementById("navigation").addEventListener("click", event => {
   const button = event.target.closest("[data-view]");
   if (button) { event.preventDefault(); setView(button.dataset.view); }
 });
 document.getElementById("bell-button").addEventListener("click", renderPostcardDialog);
 
-const activeUser = sessionStorage.getItem(`${STORAGE_KEY}-active-user`);
-if (activeUser) setSessionUser(activeUser);
-else document.getElementById("student-name").focus();
+setAuthMode("signin");
+initializeAuth();
 setInterval(checkDailyReminder, 30000);

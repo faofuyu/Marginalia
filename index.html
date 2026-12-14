@@ -14,11 +14,25 @@
       <div class="brand-mark">📚</div>
       <p class="eyebrow">A quiet place to grow</p>
       <h1>Welcome to Marginalia</h1>
-      <p class="muted">Make a little room for what you're learning.</p>
-      <label for="student-name">Your name</label>
-      <input id="student-name" name="name" autocomplete="name" placeholder="e.g. Mia" required maxlength="40">
-      <button class="button primary wide" type="submit">Enter your library</button>
-      <small class="muted">This starter version saves your library in this browser.</small>
+      <p class="muted">Make a little room for what you're learning. Your study space is private to your account on this device.</p>
+      <div class="auth-tabs" role="group" aria-label="Account action">
+        <button class="button secondary auth-tab active" type="button" data-auth-mode="signin">Sign in</button>
+        <button class="button secondary auth-tab" type="button" data-auth-mode="signup">Create account</button>
+      </div>
+      <div id="signup-fields" class="hidden">
+        <label for="student-name">Your name</label>
+        <input id="student-name" name="name" autocomplete="name" placeholder="e.g. Mia" maxlength="40" minlength="2">
+        <label for="student-username">Username</label>
+        <input id="student-username" name="username" autocomplete="username" placeholder="e.g. mia_studies" maxlength="24" pattern="[A-Za-z0-9_]{3,24}">
+        <small class="muted">3–24 letters, numbers, or underscores.</small>
+      </div>
+      <label for="student-email">Email</label>
+      <input id="student-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required maxlength="254">
+      <label for="student-password">Password</label>
+      <input id="student-password" name="password" type="password" autocomplete="current-password" placeholder="At least 8 characters" required minlength="8">
+      <button id="auth-submit" class="button primary wide" type="submit">Sign in</button>
+      <p id="auth-message" class="auth-message" role="status" aria-live="polite"></p>
+      <small id="auth-setup-hint" class="muted hidden">Authentication is not configured yet. See the Supabase setup instructions in the repository README.</small>
     </form>
   </div>
   <div id="app" class="app hidden">
@@ -33,7 +47,6 @@
         <button class="nav-link" data-view="resources">✎ <span>Study resources</span></button>
       </nav>
       <div class="sidebar-quote">“A little progress each day adds up to big results.”</div>
-      <button id="sign-out" class="nav-link sign-out">↪ <span>Sign out</span></button>
     </aside>
     <main class="main">
       <header class="topbar">
@@ -42,6 +55,7 @@
           <button id="bell-button" class="icon-button" aria-label="Open notification postcards">🔔<span id="bell-count" class="badge">0</span></button>
           <span id="user-avatar" class="avatar">🌷</span>
           <span id="user-name"></span>
+          <button id="sign-out" class="button secondary small">Sign out</button>
         </div>
       </header>
       <div id="page-content"></div>
@@ -49,6 +63,8 @@
   </div>
   <dialog id="modal"></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="auth-config.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
