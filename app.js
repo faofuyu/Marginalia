@@ -349,6 +349,7 @@ function render() {
 }
 
 function subjectById(id) { return state.subjects.find(subject => subject.id === id); }
+function availableShelves() { return [...SHELVES, ...(state.customShelves || [])]; }
 function safeColor(value, fallback) { return /^#[0-9a-f]{6}$/i.test(value || "") ? value : fallback; }
 function topBookshelf() {
   const decorations = { flower: "✿", leaf: "❧", star: "✦", book: "✧" };
@@ -359,7 +360,7 @@ function topBookshelf() {
   const trinket = chosen("trinket", "Desk Trinket");
   const books = (subjects, includeNook = false) => subjects.map((subject, index) => `${includeNook && nook && index === Math.ceil(subjects.length / 2) ? `<span class="book-nook" aria-label="${escapeHtml(nook[0])}">${nook[1]}</span>` : ""}<button class="book ${["sage", "rose", "blue", "gold", "plum"].includes(subject.cover) ? `cover-${subject.cover}` : `cover-${["sage", "rose", "blue", "gold", "plum"][index % 5]}`}" data-book="${escapeHtml(subject.id)}">${escapeHtml(subject.name)}<small>${decorations[subject.decor] || "✧"} ${escapeHtml(subject.detail || "Study notes")}</small></button>`).join("") + (includeNook && nook && subjects.length < 2 ? `<span class="book-nook" aria-label="${escapeHtml(nook[0])}">${nook[1]}</span>` : "");
   const pennants = (state.pennants || []).map(pennant => `<span class="pennant" style="--pennant-bg:${safeColor(pennant.background, "#79564b")};--pennant-ink:${safeColor(pennant.ink, "#f5e7d0")}">${escapeHtml(pennant.name)}</span>`).join("");
-  const tiers = [...SHELVES, ...(state.customShelves || [])].map((shelf, tierIndex) => {
+  const tiers = availableShelves().map((shelf, tierIndex) => {
     const subjects = state.subjects.filter(subject => !subject.archivedYear && (subject.shelf || "Electives") === shelf);
     const bookend = ends ? `<span class="shelf-ornament" aria-label="${escapeHtml(ends[0])} bookend">${ends[1]}</span>` : "";
     return `<section class="shelf-tier"><div class="shelf-heading"><h3>${escapeHtml(shelf)}</h3>${tierIndex === 0 && trinket ? `<span class="shelf-trinket" aria-label="${escapeHtml(trinket[0])}">${trinket[1]}</span>` : ""}</div><div class="book-shelf">${bookend}${books(subjects, true) || `<span class="shelf-empty">Room for a book</span>`}${bookend}</div></section>`;
@@ -395,7 +396,7 @@ function renderLibrary() {
         <div class="chips"><button class="button secondary small" data-action="add-shelf">＋ Custom shelf</button><button class="button secondary small" data-action="add-pennant">＋ College pennant</button><button class="button secondary small" data-action="archive-year">Archive year</button></div>
         ${state.pendingRewards ? `<p class="recommend">You have ${state.pendingRewards} decoration ${state.pendingRewards === 1 ? "reward" : "rewards"} to choose. <button class="button secondary small" data-action="choose-reward">Choose reward</button></p>` : ""}
         ${topBookshelf()}
-        <div class="shelf-caption"><span>${state.subjects.length} subject books</span><button class="button quiet small" data-action="add-subject">Organize shelves ↗</button></div>
+        <div class="shelf-caption"><span>${state.subjects.length} subject books</span><button class="button quiet small" data-action="organize-shelves">Organize shelves ↗</button></div>
       </section>
       <section class="card pad">
         <div class="section-head"><div><h2>Need a study idea?</h2><span class="muted">Choose something to try for this session.</span></div><button class="button" data-action="study-ideas">Explore study methods →</button></div>
@@ -484,8 +485,8 @@ function renderBook(id) {
     return from && to ? `<line x1="${position(from.x)}" y1="${position(from.y)}" x2="${position(to.x)}" y2="${position(to.y)}"></line>` : "";
   }).join("");
   return `<section class="card pad">
-    <div class="section-head"><div><h2>${escapeHtml(subject.name)}</h2><p class="muted">${escapeHtml(subject.detail || "Your subject book")}</p></div>
-      <div class="chips"><button class="button secondary small" data-action="edit-subject">Decorate book</button><button class="button secondary small" data-action="record">🎙 Record lesson</button><button class="button secondary small" data-action="upload-notes">Upload notes</button><button class="button quiet small" data-action="back-library">← Bookshelf</button></div></div>
+    <div class="section-head"><div><h2>${escapeHtml(subject.name)}</h2><p class="muted">${escapeHtml(subject.detail || "Your subject book")} · ${subject.archivedYear ? `Archived: ${escapeHtml(subject.archivedYear)}` : `Shelf: ${escapeHtml(subject.shelf || "Electives")}`}</p></div>
+      <div class="chips"><button class="button secondary small" data-action="move-book">Move book to shelf</button><button class="button secondary small" data-action="edit-subject">Decorate book</button><button class="button secondary small" data-action="record">🎙 Record lesson</button><button class="button secondary small" data-action="upload-notes">Upload notes</button><button class="button quiet small" data-action="back-library">← Bookshelf</button></div></div>
     <button class="button quiet small" data-action="share-page">Share this page to the Community Shelf</button>
     <div class="toolbar"><button data-action="page-prev" ${activePage === 0 ? "disabled" : ""}>← Previous page</button><span class="chip">Page ${activePage + 1} of ${pageCount}</span><button data-action="page-next" ${activePage + 1 >= pageCount ? "disabled" : ""}>Next page →</button><button data-action="page-add">＋ Add page</button></div>
     <div class="toolbar"><button data-action="notes-class" aria-pressed="${noteTab === "class"}">Class Notes</button><button data-action="notes-recall" aria-pressed="${noteTab === "recall"}">What I Know</button><button data-action="notes-compare" aria-pressed="${compareNotes}">${compareNotes ? "Close comparison" : "Compare side-by-side"}</button></div>
@@ -1241,11 +1242,51 @@ function startSession(subjectId, method, timer) {
   });
 }
 
+function openOrganizeShelves(subjectId = null) {
+  const shelves = availableShelves();
+  const books = state.subjects.filter(subject => !subjectId || subject.id === subjectId);
+  if (subjectId && !books.length) { notify("That book is no longer available."); return; }
+  const rows = books.map((book, index) => {
+    const currentShelf = book.shelf || "Electives";
+    const unavailable = !shelves.includes(currentShelf);
+    const placeholder = book.archivedYear
+      ? `Archived: ${book.archivedYear} (keep archived)`
+      : `Current shelf: ${currentShelf} (unavailable)`;
+    return `<label class="field">${escapeHtml(book.name)}${book.detail ? ` — ${escapeHtml(book.detail)}` : ""} <span class="muted">Book ${index + 1}</span>
+      <select name="book-${index}">
+        ${book.archivedYear || unavailable ? `<option value="" selected>${escapeHtml(placeholder)}</option>` : ""}
+        ${shelves.map(shelf => `<option value="${escapeHtml(shelf)}" ${!book.archivedYear && shelf === currentShelf ? "selected" : ""}>${escapeHtml(shelf)}</option>`).join("")}
+      </select>
+    </label>`;
+  }).join("");
+  const dialog = openDialog(subjectId ? "Move book to shelf" : "Organize shelves", `<p>Choose a bookshelf for each book. Choosing a shelf for an archived book restores it from the archive.</p>
+    ${books.length ? `<form id="organize-shelves-form">${rows}<div class="flex"><button type="button" class="button quiet" data-close-dialog>Cancel</button><button class="button" type="submit">Save changes</button></div></form>` : `<p class="muted">Add a subject book before organizing your shelves.</p><button class="button" data-close-dialog>Done</button>`}`);
+  dialog.querySelector("#organize-shelves-form")?.addEventListener("submit", event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const moves = books.map((book, index) => ({ book, shelf: String(data.get(`book-${index}`) || "") }));
+    if (moves.some(({ shelf }) => shelf && !availableShelves().includes(shelf))) {
+      notify("Choose an available bookshelf.");
+      return;
+    }
+    let changed = false;
+    moves.forEach(({ book, shelf }) => {
+      if (!shelf || (!book.archivedYear && (book.shelf || "Electives") === shelf)) return;
+      book.shelf = shelf;
+      delete book.archivedYear;
+      changed = true;
+    });
+    if (changed) save();
+    dialog.close();
+    if (changed) render();
+  });
+}
+
 function openSubjectForm(existing = null) {
   const dialog = openDialog(existing ? "Edit subject book" : "Add a subject book", `<form id="subject-form">
     <div class="field"><label for="subject-name">Subject</label><input id="subject-name" name="name" required maxlength="50" value="${escapeHtml(existing?.name || "")}" placeholder="e.g. AP Biology"></div>
     <div class="field"><label for="subject-detail">Shelf label</label><input id="subject-detail" name="detail" maxlength="60" value="${escapeHtml(existing?.detail || "")}" placeholder="e.g. Life & cells"></div>
-    <label class="field">Bookshelf<select name="shelf">${[...SHELVES, ...(state.customShelves || [])].map(shelf => `<option ${shelf === (existing?.shelf || "Electives") ? "selected" : ""}>${escapeHtml(shelf)}</option>`).join("")}</select></label>
+    <label class="field">Bookshelf<select name="shelf">${availableShelves().map(shelf => `<option ${shelf === (existing?.shelf || "Electives") ? "selected" : ""}>${escapeHtml(shelf)}</option>`).join("")}</select></label>
     ${existing?.archivedYear ? `<label class="field"><span><input type="checkbox" name="restore"> Restore from ${escapeHtml(existing.archivedYear)} archive</span></label>` : ""}
     <div class="field"><label for="subject-cover">Book cover</label><select id="subject-cover" name="cover"><option value="sage" ${existing?.cover === "sage" ? "selected" : ""}>Sage</option><option value="rose" ${existing?.cover === "rose" ? "selected" : ""}>Rose</option><option value="blue" ${existing?.cover === "blue" ? "selected" : ""}>Blue</option><option value="gold" ${existing?.cover === "gold" ? "selected" : ""}>Honey</option><option value="plum" ${existing?.cover === "plum" ? "selected" : ""}>Plum</option></select></div>
     <div class="field"><label for="subject-decor">Spine decoration</label><select id="subject-decor" name="decor"><option value="flower" ${existing?.decor === "flower" ? "selected" : ""}>✿ Flower</option><option value="leaf" ${existing?.decor === "leaf" ? "selected" : ""}>❧ Leaf</option><option value="star" ${existing?.decor === "star" ? "selected" : ""}>✦ Star</option><option value="book" ${existing?.decor === "book" ? "selected" : ""}>✧ Classic</option></select></div>
@@ -1274,7 +1315,7 @@ function openShelfForm() {
   dialog.querySelector("#shelf-form").addEventListener("submit", event => {
     event.preventDefault();
     const name = String(new FormData(event.currentTarget).get("name") || "").trim();
-    if (!name || [...SHELVES, ...(state.customShelves || [])].some(shelf => shelf.toLowerCase() === name.toLowerCase())) {
+    if (!name || availableShelves().some(shelf => shelf.toLowerCase() === name.toLowerCase())) {
       notify("Choose a new shelf name.");
       return;
     }
@@ -1483,6 +1524,7 @@ function bindPageEvents() {
     }
     if (action === "checkout-history") setView("checkout");
     if (action === "add-subject") openSubjectForm();
+    if (action === "organize-shelves") openOrganizeShelves();
     if (action === "add-shelf") openShelfForm();
     if (action === "add-pennant") openPennantForm();
     if (action === "archive-year") openArchiveForm();
@@ -1518,6 +1560,7 @@ function bindPageEvents() {
       render();
     }
     if (action === "edit-subject") openSubjectForm(subjectById(activeSubjectId));
+    if (action === "move-book") { saveBookNotes(); openOrganizeShelves(activeSubjectId); }
     if (action === "save-notes") { saveBookNotes(); notify("Notes saved."); }
     if (action === "add-flashcard") { saveBookNotes(); addFlashcard(); }
     if (action === "simplify-notes") makeStudyTool("simplify");

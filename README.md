@@ -37,6 +37,8 @@ Offline profile edits are stored as drafts and retried on reconnection. A userna
 
 Create an account with a display name and unique username; sign in using email and password. Your name and username appear in the app and can be changed in **Profile & settings**. Profiles remain private to their owner; friend discovery and connections are not yet available.
 
+Use **Organize shelves** below the bookshelf to move existing books, or **Move book to shelf** inside a notebook. Moving an archived book to a shelf restores it; its notes and pages stay with the book.
+
 ## Optional AI study guide
 
 The notebook's **Simplify Notes** and **Make Practice Quiz** buttons work without a key. The local simplifier extracts key excerpts rather than rewriting them, and the local quiz creates multiple-choice and fill-in prompts; review both against the original. Results are cached per page and regenerated only when notes change.
