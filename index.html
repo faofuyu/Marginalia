@@ -20,11 +20,11 @@
         <button class="button secondary auth-tab" type="button" data-auth-mode="signup">Create account</button>
       </div>
       <div id="signup-fields" class="hidden">
-        <label for="student-name">Your name</label>
-        <input id="student-name" name="name" autocomplete="name" placeholder="Your name" maxlength="40" minlength="2">
+        <label for="student-name">Display name</label>
+        <input id="student-name" name="name" autocomplete="name" placeholder="Choose a display name" maxlength="40" minlength="2">
         <label for="student-username">Username</label>
         <input id="student-username" name="username" autocomplete="username" placeholder="Choose a username" maxlength="24" pattern="[A-Za-z0-9_]{3,24}">
-        <small class="muted">3–24 letters, numbers, or underscores.</small>
+        <small class="muted">Choose a unique username: 3–24 letters, numbers, or underscores. Sign in with your email and password.</small>
       </div>
       <label for="student-email">Email</label>
       <input id="student-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required maxlength="254">
@@ -61,7 +61,7 @@
         <div class="top-actions">
           <button id="bell-button" class="icon-button" aria-label="Open notification postcards">🔔<span id="bell-count" class="badge">0</span></button>
           <span id="user-avatar" class="avatar">🌷</span>
-          <span id="user-name"></span>
+          <span class="account-identity"><span id="user-name"></span><small id="user-username"></small></span>
           <button id="theme-button" class="button secondary small" type="button">Soft Dusk</button>
           <button id="sign-out" class="button secondary small">Sign out</button>
         </div>

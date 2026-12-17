@@ -257,6 +257,15 @@ function dateLabel(date = new Date()) {
   return new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(date);
 }
 
+function showAccountIdentity(profile, usernameStatus = "") {
+  const name = profile.display_name || "Marginalia reader";
+  document.getElementById("user-name").textContent = name;
+  document.getElementById("user-avatar").textContent = name.charAt(0).toUpperCase() || "🌷";
+  document.getElementById("user-username").textContent = profile.username
+    ? `@${profile.username}${usernameStatus ? ` (${usernameStatus})` : ""}`
+    : "";
+}
+
 async function setAuthenticatedUser(user, isNewAccount = false, showLoginCheckin = true) {
   let profile, error;
   try {
@@ -294,8 +303,7 @@ async function setAuthenticatedUser(user, isNewAccount = false, showLoginCheckin
   state.user = authenticatedProfile.display_name;
   document.getElementById("auth-screen").classList.add("hidden");
   document.getElementById("app").classList.remove("hidden");
-  document.getElementById("user-name").textContent = authenticatedProfile.display_name;
-  document.getElementById("user-avatar").textContent = authenticatedProfile.display_name.charAt(0).toUpperCase() || "🌷";
+  showAccountIdentity(authenticatedProfile, !profile && !cachedProfile ? "unverified" : "");
   document.getElementById("sign-out").textContent = "Sign out";
   document.getElementById("today-label").textContent = dateLabel();
   applyTheme();
@@ -763,7 +771,7 @@ function renderSettings() {
     ${syncBlocked ? `<section class="card pad"><h2>Library sync needs attention</h2><p class="muted">Your local library is preserved. Compare the account copy before choosing how to continue.</p><button class="button secondary" data-action="resolve-sync">Review sync options</button></section>` : ""}
     <section class="card pad">
       <h2>Profile</h2>
-      <p class="muted">Update the name and username shown around your library. ${pendingProfile ? "A profile draft is saved on this device and still needs syncing. Review it before saving." : ""}</p>
+      <p class="muted">Your display name and unique username identify your account. Friend connections are not available yet. ${pendingProfile ? "A profile draft is saved on this device and still needs syncing. Review it before saving." : ""}</p>
       <form id="profile-form">
         <label class="field">Display name<input name="display-name" value="${escapeHtml(formProfile?.display_name || "")}" autocomplete="name" minlength="2" maxlength="40" required></label>
         <label class="field">Username<input name="username" value="${escapeHtml(formProfile?.username || "")}" autocomplete="username" minlength="3" maxlength="24" pattern="[A-Za-z0-9_]{3,24}" required><small class="muted">3–24 letters, numbers, or underscores. Usernames must be unique.</small></label>
@@ -953,8 +961,7 @@ async function saveProfile(event) {
     localStorage.setItem(key, JSON.stringify({ base: previous?.base || currentProfile, draft: nextProfile }));
     currentProfile = nextProfile;
     state.user = displayName;
-    document.getElementById("user-name").textContent = displayName;
-    document.getElementById("user-avatar").textContent = displayName.charAt(0).toUpperCase() || "🌷";
+    showAccountIdentity(nextProfile, "pending sync");
     save();
     showSettingsMessage("profile-message", "Saved on this device. The username is not confirmed until the profile syncs.");
   };
@@ -972,8 +979,7 @@ async function saveProfile(event) {
     localStorage.removeItem(`${STORAGE_KEY}:pending-profile:${userId}`);
     localStorage.setItem(`${STORAGE_KEY}:profile:${userId}`, JSON.stringify(data));
     state.user = data.display_name;
-    document.getElementById("user-name").textContent = data.display_name;
-    document.getElementById("user-avatar").textContent = data.display_name.charAt(0).toUpperCase() || "🌷";
+    showAccountIdentity(data);
     save();
     showSettingsMessage("profile-message", "Profile saved.");
   } catch (error) {
@@ -1013,8 +1019,7 @@ async function retryPendingProfile() {
     localStorage.setItem(`${STORAGE_KEY}:profile:${userId}`, JSON.stringify(data));
     currentProfile = data;
     state.user = data.display_name;
-    document.getElementById("user-name").textContent = data.display_name;
-    document.getElementById("user-avatar").textContent = data.display_name.charAt(0).toUpperCase() || "🌷";
+    showAccountIdentity(data);
     save();
     if (activeView === "settings") render();
     notify("Your offline profile changes synced.");
@@ -1819,6 +1824,10 @@ async function submitAuth(event) {
     if (authMode === "signup") {
       const name = String(data.get("name") || "").trim();
       const username = String(data.get("username") || "").trim().toLowerCase();
+      if (name.length < 2 || name.length > 40) {
+        showAuthMessage("Choose a display name with 2–40 characters.");
+        return;
+      }
       if (!/^[a-z0-9_]{3,24}$/.test(username)) {
         showAuthMessage("Choose a username with 3–24 letters, numbers, or underscores.");
         return;
@@ -1884,6 +1893,7 @@ function startGuestPreview() {
   document.getElementById("auth-screen").classList.add("hidden");
   document.getElementById("app").classList.remove("hidden");
   document.getElementById("user-name").textContent = "Guest";
+  document.getElementById("user-username").textContent = "";
   document.getElementById("user-avatar").textContent = "🌷";
   document.getElementById("today-label").textContent = dateLabel();
   document.getElementById("sign-out").textContent = "Exit preview";
