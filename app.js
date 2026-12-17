@@ -4,14 +4,14 @@ const QUOTES = [
   "You don't have to be perfect to make progress.",
   "A little progress each day adds up to big results.",
   "You can do hard things, one page at a time.",
-  "Rest is part of the work, too."
+  "Rest is part of the work, too.",
   "Don't wish it were easier. Wish you were better."
 ];
 const VOCAB = [
   ["Luminous", "giving off or reflecting light; bright or shining"],
   ["Persevere", "to continue trying despite difficulty"],
-  ["Curiosity", "a strong desire to know or learn something"]
-  ["Resolute", "Firmly determined and unwavering"]
+  ["Curiosity", "a strong desire to know or learn something"],
+  ["Resolute", "Firmly determined and unwavering"],
   ["Tenacity", "Holding onto a goal and refusing to let go"]
 ];
 const RESOURCES = [
