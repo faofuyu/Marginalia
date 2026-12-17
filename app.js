@@ -526,6 +526,8 @@ async function shareCommunityPage() {
 
 async function browseCommunityShelf() {
   if (isGuest) { notify("Sign in to browse the Community Shelf."); return; }
+  const userId = activeAuthUser?.id;
+  const epoch = syncEpoch;
   const dialog = openDialog("Community Shelf", `<p id="community-loading">Loading shared pages…</p>`);
   let data;
   let error;
@@ -534,13 +536,13 @@ async function browseCommunityShelf() {
   } catch (requestError) {
     error = requestError;
   }
-  if (!dialog.open || !dialog.querySelector("#community-loading")) return;
+  if (!dialog.open || !dialog.querySelector("#community-loading") || isGuest || !userId || activeAuthUser?.id !== userId || syncEpoch !== epoch) return;
   if (error) {
     console.error("Could not load the Community Shelf.", error);
     dialog.querySelector("#community-loading").textContent = "Couldn't load shared pages. Check your connection and Supabase setup.";
     return;
   }
-  dialog.innerHTML = `<div class="dialog-head"><h2>Community Shelf</h2><button class="button quiet small" data-close-community aria-label="Close dialog">✕</button></div><p class="muted">Read-only pages shared by members. Only share notes you have permission to share.</p>${data.length ? data.map(page => `<article class="card pad"><h3>${escapeHtml(page.title)}</h3><div class="community-page">${escapeHtml(page.body)}</div>${page.owner_id === activeAuthUser.id ? `<button class="button quiet small" data-remove-shared="${escapeHtml(page.id)}">Remove my shared page</button>` : ""}</article>`).join("") : `<p>No pages have been shared yet.</p>`}`;
+  dialog.innerHTML = `<div class="dialog-head"><h2>Community Shelf</h2><button class="button quiet small" data-close-community aria-label="Close dialog">✕</button></div><p class="muted">Read-only pages shared by members. Only share notes you have permission to share. Currently, only Class Notes pages can be shared.</p>${data.length ? data.map(page => `<article class="card pad"><h3>${escapeHtml(page.title)}</h3><div class="community-page">${escapeHtml(page.body)}</div>${page.owner_id === userId ? `<button class="button quiet small" data-remove-shared="${escapeHtml(page.id)}">Remove my shared page</button>` : ""}</article>`).join("") : `<p>No shared study guides on this shelf yet—be the first to publish a simplified note or quiz!</p>`}`;
   dialog.querySelector("[data-close-community]").addEventListener("click", () => dialog.close());
   dialog.querySelectorAll("[data-remove-shared]").forEach(button => button.addEventListener("click", async () => {
     if (!window.confirm("Remove your shared page from the Community Shelf?")) return;
@@ -736,7 +738,8 @@ function renderCommunity() {
       </section>
     </section>
     <section class="stack">
-      <section class="card pad"><h2>Study with others</h2><p class="muted">Live rooms, chat, shared annotations, and friend connections aren't available yet. No classmates or room activity will appear until those features are connected to a real service.</p></section>
+      <section class="card pad"><h2>Community Reading Room</h2><p>The library reading room is quiet right now. Start a study session to take a seat at the table.</p><p class="muted">Live presence is not connected yet. Sessions are private and this room does not show who is studying.</p></section>
+      <section class="card pad"><h2>Friends List</h2><p>No study friends added yet. Invite a classmate or connect in the Community Room.</p><p class="muted">Friend connections and invitations are not available yet.</p></section>
       <section class="card pad"><h2>Your recent sessions</h2>${recentSessions(4).length
         ? recentSessions(4).map(session => `<div class="setting-row"><div><strong>${escapeHtml(session.subjectName || subjectById(session.subjectId)?.name || "Study session")}</strong><small class="muted">${escapeHtml(session.date || "")} · ${escapeHtml(session.durationText || `${session.duration || 0} min`)}</small></div></div>`).join("")
         : `<p class="muted">Your completed study sessions will appear here.</p>`}<button class="button quiet small" data-action="checkout-history">View checkout history ↗</button></section>
