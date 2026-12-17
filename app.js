@@ -239,23 +239,26 @@ async function setAuthenticatedUser(user, isNewAccount = false, showLoginCheckin
     .eq("id", user.id)
     .maybeSingle();
   if (error || !profile) {
-    console.error("Could not load the account profile.", error);
-    await authClient.auth.signOut();
-    showAuthMessage("Your profile isn't set up yet. Run the Supabase SQL setup from the README, then try again.");
-    return;
+    console.warn("Could not load the account profile; using signup metadata.", error);
   }
   activeAuthUser = user;
   isGuest = false;
   syncEpoch++;
+  const authEpoch = syncEpoch;
   syncRevision = null;
   syncBlocked = false;
-  currentProfile = profile;
+  const authenticatedProfile = profile || {
+    username: String(user.user_metadata?.username || "").trim().toLowerCase(),
+    display_name: String(user.user_metadata?.display_name || "").trim() || user.email || "Marginalia reader"
+  };
+  currentProfile = authenticatedProfile;
   state = await loadAccountLibrary(user.id);
-  state.user = profile.display_name;
+  if (activeAuthUser?.id !== user.id || syncEpoch !== authEpoch || isGuest) return;
+  state.user = authenticatedProfile.display_name;
   document.getElementById("auth-screen").classList.add("hidden");
   document.getElementById("app").classList.remove("hidden");
-  document.getElementById("user-name").textContent = profile.display_name;
-  document.getElementById("user-avatar").textContent = profile.display_name.charAt(0).toUpperCase() || "🌷";
+  document.getElementById("user-name").textContent = authenticatedProfile.display_name;
+  document.getElementById("user-avatar").textContent = authenticatedProfile.display_name.charAt(0).toUpperCase() || "🌷";
   document.getElementById("sign-out").textContent = "Sign out";
   document.getElementById("today-label").textContent = dateLabel();
   applyTheme();

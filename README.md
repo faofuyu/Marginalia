@@ -27,6 +27,8 @@ Then visit `http://localhost:8000`.
 
 For local development, put the same Project URL and publishable/anon key in the root `auth-config.js`. Do not use a service-role key.
 
+The Supabase JavaScript client is bundled with the site during the Vercel build, so sign-in does not depend on a third-party script CDN being reachable.
+
 The Supabase publishable/anon key is intended for browser use. **Never put a service-role key or database password in `auth-config.js` or any frontend file.** Keep Row Level Security enabled; the included schema limits profile access to its owner.
 
 Signed-in changes are saved locally and synced to Supabase; the sync status is shown at the top of the app. If different devices edit at once, sync pauses rather than silently overwriting changes. Use **Profile & settings → Review sync options** to download a local backup and choose a copy. Guest data is separate and does not transfer or sync automatically. Clearing browser data can remove unsynced or guest work.

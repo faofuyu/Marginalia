@@ -9,7 +9,17 @@ if (Boolean(supabaseUrl) !== Boolean(supabaseAnonKey)) throw new Error("Set both
 const outputDirectory = resolve("dist");
 await mkdir(outputDirectory, { recursive: true });
 
-for (const file of ["index.html", "styles.css", "app.js", "book-icon.svg"]) {
+for (const file of [
+  "index.html",
+  "styles.css",
+  "app.js",
+  "book-icon.svg",
+  "node_modules/@supabase/supabase-js/dist/umd/supabase.js",
+]) {
+  if (file.includes("node_modules")) {
+    await copyFile(file, resolve(outputDirectory, "supabase.js"));
+    continue;
+  }
   await copyFile(file, resolve(outputDirectory, file));
 }
 
