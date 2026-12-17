@@ -35,6 +35,8 @@ Signed-in notebooks, sessions, shelves, decorations, pennants, and other library
 
 Offline profile edits are stored as drafts and retried on reconnection. A username is not reserved until Supabase accepts it. If the account profile changed elsewhere or the username is taken, review the saved draft in **Profile & settings**. Email and password changes require a connection.
 
+Create an account with a display name and unique username; sign in using email and password. Your name and username appear in the app and can be changed in **Profile & settings**. Profiles remain private to their owner; friend discovery and connections are not yet available.
+
 ## Optional AI study guide
 
 The notebook's **Simplify Notes** and **Make Practice Quiz** buttons work without a key. The local simplifier extracts key excerpts rather than rewriting them, and the local quiz creates multiple-choice and fill-in prompts; review both against the original. Results are cached per page and regenerated only when notes change.
