@@ -1,0 +1,2 @@
+[functions.google-classroom]
+verify_jwt = false
