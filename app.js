@@ -52,7 +52,6 @@ const emptyState = () => ({
   rewards: [],
   room: { name: "My focus nook", focusSubjectId: "" },
   assignments: [],
-  linkedPlatforms: []
 });
 let state = emptyState();
 let activeAuthUser = null;
