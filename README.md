@@ -49,7 +49,7 @@ This static front end can be previewed from GitHub Pages: open the repository **
 
 Export an `.ics` file from your calendar, then choose **Study resources → Import .ics calendar**, or use the same option in the desk bell. The file is read in your browser and its events and dated tasks become reminders. Re-importing updates matching UIDs without removing other reminders; it does not subscribe or sync changes automatically. Dates are shown in the file's original timezone. Recurring, cancelled, incomplete and unsupported entries are skipped and counted in the import result.
 
-The earlier optional Google Classroom Edge Function is no longer used by the interface. If it was deployed or authorized separately, removing these controls does not remove that deployment or revoke Google access; manage those separately in Supabase and your Google Account.
+This update removes the unused external-classroom connector from the codebase. If an earlier version was deployed, remove its server-side function and revoke its provider credentials separately; applying this schema does not delete existing tables or connections.
 
 ## Included
 

@@ -60,27 +60,6 @@ create trigger create_profile_after_signup
   after insert on auth.users
   for each row execute procedure public.create_profile_for_new_user();
 
-create table if not exists public.google_classroom_connections (
-  user_id uuid primary key references auth.users (id) on delete cascade,
-  token_ciphertext text not null,
-  token_expires_at timestamptz not null,
-  connected_at timestamptz not null default now()
-);
-
-alter table public.google_classroom_connections enable row level security;
-revoke all on public.google_classroom_connections from anon, authenticated;
-grant all on public.google_classroom_connections to service_role;
-
-create table if not exists public.google_classroom_oauth_states (
-  state text primary key,
-  user_id uuid not null references auth.users (id) on delete cascade,
-  expires_at timestamptz not null
-);
-
-alter table public.google_classroom_oauth_states enable row level security;
-revoke all on public.google_classroom_oauth_states from anon, authenticated;
-grant all on public.google_classroom_oauth_states to service_role;
-
 create table if not exists public.library_states (
   user_id uuid primary key references auth.users (id) on delete cascade,
   data jsonb not null default '{}'::jsonb,
