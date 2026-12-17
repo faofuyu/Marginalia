@@ -39,6 +39,8 @@ Create an account with a display name and unique username; sign in using email a
 
 Use **Organize shelves** below the bookshelf to move existing books, or **Move book to shelf** inside a notebook. Moving an archived book to a shelf restores it; its notes and pages stay with the book.
 
+Delete a book from **Organize shelves** or inside its notebook. After confirmation, its notes, pages, quizzes and recordings are permanently removed; study history and published community copies remain.
+
 ## Optional AI study guide
 
 The notebook's **Simplify Notes** and **Make Practice Quiz** buttons work without a key. The local simplifier extracts key excerpts rather than rewriting them, and the local quiz creates multiple-choice and fill-in prompts; review both against the original. Results are cached per page and regenerated only when notes change.

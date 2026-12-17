@@ -18,7 +18,8 @@ function setup(state) {
       context.html = html;
       return {
         close() { context.closed = true; },
-        querySelector() { return { addEventListener(event, callback) { submit = callback; } }; }
+        querySelector() { return { addEventListener(event, callback) { submit = callback; } }; },
+        querySelectorAll() { return []; }
       };
     },
     save() { context.saves = (context.saves || 0) + 1; },
@@ -97,4 +98,38 @@ test("rejects invalid destinations without changing any books", () => {
   assert.equal(subjects[1].shelf, undefined);
   assert.match(context.message, /available bookshelf/);
   assert.equal(context.closed, undefined);
+});
+
+test("book deletion requires confirmation and preserves history and other books", () => {
+  const state = {
+    subjects: [{ id: "one", name: "Biology" }, { id: "two", name: "Biology", archivedYear: "2025" }],
+    notes: { one: { html: "keep" }, two: { pages: [{ audio: "recording" }] } },
+    sessions: [{ subjectId: "two", duration: 10 }, { subjectId: "one", subjectName: "Old title" }],
+    room: { focusSubjectId: "two" }
+  };
+  let confirmed = false;
+  const context = vm.createContext({
+    state, window: { confirm(message) { context.prompt = message; return confirmed; } },
+    save() { context.saves = (context.saves || 0) + 1; },
+    render() { context.renders = (context.renders || 0) + 1; },
+    notify(message) { context.message = message; }
+  });
+  const subjectLookup = source.slice(source.indexOf("function subjectById("), source.indexOf("function availableShelves("));
+  const deletion = source.slice(source.indexOf("function deleteBook("), source.indexOf("function openOrganizeShelves("));
+  vm.runInContext(`let activeSubjectId = "two"; ${subjectLookup}\n${deletion}`, context);
+  assert.equal(context.deleteBook("two"), false);
+  assert.equal(state.subjects.length, 2);
+  assert.ok(state.notes.two);
+  assert.equal(context.saves, undefined);
+  assert.match(context.prompt, /pages, notes, quizzes, and recordings/);
+  confirmed = true;
+  assert.equal(context.deleteBook("two"), true);
+  assert.deepEqual(state.subjects.map(book => book.id), ["one"]);
+  assert.deepEqual(state.notes, { one: { html: "keep" } });
+  assert.equal(state.sessions[0].subjectName, "Biology");
+  assert.equal(state.sessions[1].subjectName, "Old title");
+  assert.equal(state.room.focusSubjectId, "");
+  assert.equal(vm.runInContext("activeSubjectId", context), null);
+  assert.equal(context.saves, 1);
+  assert.equal(context.renders, 1);
 });

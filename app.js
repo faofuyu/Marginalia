@@ -486,7 +486,7 @@ function renderBook(id) {
   }).join("");
   return `<section class="card pad">
     <div class="section-head"><div><h2>${escapeHtml(subject.name)}</h2><p class="muted">${escapeHtml(subject.detail || "Your subject book")} · ${subject.archivedYear ? `Archived: ${escapeHtml(subject.archivedYear)}` : `Shelf: ${escapeHtml(subject.shelf || "Electives")}`}</p></div>
-      <div class="chips"><button class="button secondary small" data-action="move-book">Move book to shelf</button><button class="button secondary small" data-action="edit-subject">Decorate book</button><button class="button secondary small" data-action="record">🎙 Record lesson</button><button class="button secondary small" data-action="upload-notes">Upload notes</button><button class="button quiet small" data-action="back-library">← Bookshelf</button></div></div>
+      <div class="chips"><button class="button secondary small" data-action="move-book">Move book to shelf</button><button class="button secondary small" data-action="edit-subject">Decorate book</button><button class="button secondary small" data-action="record">🎙 Record lesson</button><button class="button secondary small" data-action="upload-notes">Upload notes</button><button class="button quiet small" data-action="delete-book">Delete book</button><button class="button quiet small" data-action="back-library">← Bookshelf</button></div></div>
     <button class="button quiet small" data-action="share-page">Share this page to the Community Shelf</button>
     <div class="toolbar"><button data-action="page-prev" ${activePage === 0 ? "disabled" : ""}>← Previous page</button><span class="chip">Page ${activePage + 1} of ${pageCount}</span><button data-action="page-next" ${activePage + 1 >= pageCount ? "disabled" : ""}>Next page →</button><button data-action="page-add">＋ Add page</button></div>
     <div class="toolbar"><button data-action="notes-class" aria-pressed="${noteTab === "class"}">Class Notes</button><button data-action="notes-recall" aria-pressed="${noteTab === "recall"}">What I Know</button><button data-action="notes-compare" aria-pressed="${compareNotes}">${compareNotes ? "Close comparison" : "Compare side-by-side"}</button></div>
@@ -720,7 +720,7 @@ async function makeStudyTool(action) {
       notify("AI unavailable; using the on-device study tool instead.");
     }
   }
-  if (!activeAuthUser || activeAuthUser.id !== userId) return;
+  if (!activeAuthUser || activeAuthUser.id !== userId || !subjectById(subjectId)) return;
   const target = getNote(subjectId, page);
   const currentText = new DOMParser().parseFromString(target.html || "", "text/html").body.textContent.trim();
   if (currentText !== text) { notify("Your notes changed; please generate again."); return; }
@@ -1242,6 +1242,23 @@ function startSession(subjectId, method, timer) {
   });
 }
 
+function deleteBook(subjectId) {
+  const book = subjectById(subjectId);
+  if (!book) { notify("That book is no longer available."); return false; }
+  if (!window.confirm(`Permanently delete "${book.name}" and all its notebook pages, notes, quizzes, and recordings? Study history and published community copies will remain. This cannot be undone.`)) return false;
+  state.sessions.forEach(session => {
+    if (session.subjectId === subjectId && !session.subjectName) session.subjectName = book.name;
+  });
+  state.subjects = state.subjects.filter(subject => subject.id !== subjectId);
+  delete state.notes[subjectId];
+  if (state.room?.focusSubjectId === subjectId) state.room.focusSubjectId = "";
+  if (activeSubjectId === subjectId) activeSubjectId = null;
+  save();
+  render();
+  notify("Book deleted. Your study history is still here.");
+  return true;
+}
+
 function openOrganizeShelves(subjectId = null) {
   const shelves = availableShelves();
   const books = state.subjects.filter(subject => !subjectId || subject.id === subjectId);
@@ -1252,15 +1269,18 @@ function openOrganizeShelves(subjectId = null) {
     const placeholder = book.archivedYear
       ? `Archived: ${book.archivedYear} (keep archived)`
       : `Current shelf: ${currentShelf} (unavailable)`;
-    return `<label class="field">${escapeHtml(book.name)}${book.detail ? ` — ${escapeHtml(book.detail)}` : ""} <span class="muted">Book ${index + 1}</span>
+    return `<div><label class="field">${escapeHtml(book.name)}${book.detail ? ` — ${escapeHtml(book.detail)}` : ""} <span class="muted">Book ${index + 1}</span>
       <select name="book-${index}">
         ${book.archivedYear || unavailable ? `<option value="" selected>${escapeHtml(placeholder)}</option>` : ""}
         ${shelves.map(shelf => `<option value="${escapeHtml(shelf)}" ${!book.archivedYear && shelf === currentShelf ? "selected" : ""}>${escapeHtml(shelf)}</option>`).join("")}
       </select>
-    </label>`;
+    </label><button type="button" class="button quiet small" data-delete-book="${index}" aria-label="Delete ${escapeHtml(book.name)}, book ${index + 1}">Delete book</button></div>`;
   }).join("");
-  const dialog = openDialog(subjectId ? "Move book to shelf" : "Organize shelves", `<p>Choose a bookshelf for each book. Choosing a shelf for an archived book restores it from the archive.</p>
+  const dialog = openDialog(subjectId ? "Move book to shelf" : "Organize shelves", `<p>Choose a bookshelf for each book. Choosing a shelf for an archived book restores it from the archive. Deleting a book discards any unsaved shelf changes in this dialog.</p>
     ${books.length ? `<form id="organize-shelves-form">${rows}<div class="flex"><button type="button" class="button quiet" data-close-dialog>Cancel</button><button class="button" type="submit">Save changes</button></div></form>` : `<p class="muted">Add a subject book before organizing your shelves.</p><button class="button" data-close-dialog>Done</button>`}`);
+  dialog.querySelectorAll("[data-delete-book]").forEach(button => button.addEventListener("click", () => {
+    if (deleteBook(books[Number(button.dataset.deleteBook)].id)) dialog.close();
+  }));
   dialog.querySelector("#organize-shelves-form")?.addEventListener("submit", event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -1561,6 +1581,7 @@ function bindPageEvents() {
     }
     if (action === "edit-subject") openSubjectForm(subjectById(activeSubjectId));
     if (action === "move-book") { saveBookNotes(); openOrganizeShelves(activeSubjectId); }
+    if (action === "delete-book") deleteBook(activeSubjectId);
     if (action === "save-notes") { saveBookNotes(); notify("Notes saved."); }
     if (action === "add-flashcard") { saveBookNotes(); addFlashcard(); }
     if (action === "simplify-notes") makeStudyTool("simplify");
@@ -1583,7 +1604,7 @@ function bindPageEvents() {
       const page = activePage;
       const userId = activeAuthUser.id;
       uploadImage(html => {
-        if (!activeAuthUser || activeAuthUser.id !== userId) return;
+        if (!activeAuthUser || activeAuthUser.id !== userId || !subjectById(subjectId)) return;
         const note = getNote(subjectId, page);
         note.html = `${note.html || ""}<p>${html}</p>`;
         save();
@@ -1781,7 +1802,7 @@ async function startRecording() {
       }
       const reader = new FileReader();
       reader.addEventListener("load", () => {
-        if (!activeAuthUser || activeAuthUser.id !== userId) return;
+        if (!activeAuthUser || activeAuthUser.id !== userId || !subjectById(subjectId)) return;
         const note = getNote(subjectId, page);
         note.audio = String(reader.result);
         note.transcript = transcript;
