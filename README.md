@@ -31,38 +31,25 @@ The Supabase JavaScript client is bundled with the site during the Vercel build,
 
 The Supabase publishable/anon key is intended for browser use. **Never put a service-role key or database password in `auth-config.js` or any frontend file.** Keep Row Level Security enabled; the included schema limits profile access to its owner.
 
-Signed-in changes are saved locally and synced to Supabase; the sync status is shown at the top of the app. If different devices edit at once, sync pauses rather than silently overwriting changes. Use **Profile & settings → Review sync options** to download a local backup and choose a copy. Guest data is separate and does not transfer or sync automatically. Clearing browser data can remove unsynced or guest work.
+Signed-in notebooks, sessions, shelves, decorations, pennants, and other library changes are saved locally and synced to Supabase; the sync status is shown at the top of the app. A previously signed-in account can use its cached library offline; a first sign-in needs a connection. Changes retry when the browser comes back online. If different devices edit at once, sync pauses rather than silently overwriting changes. Use **Profile & settings → Review sync options** to download a local backup and choose a copy. Guest data is separate and does not transfer or sync automatically. Clearing browser data can remove unsynced or guest work.
+
+Offline profile edits are stored as drafts and retried on reconnection. A username is not reserved until Supabase accepts it. If the account profile changed elsewhere or the username is taken, review the saved draft in **Profile & settings**. Email and password changes require a connection.
 
 ## Optional AI study guide
 
-The on-device fill-in-the-blank guide works without a key. To enable the optional Gemini guide, deploy `api/study.js` on Vercel and set `GEMINI_API_KEY`, `MARGINALIA_SUPABASE_URL`, and `MARGINALIA_SUPABASE_ANON_KEY` as Vercel environment variables. Run the updated SQL schema first for the per-user study cache. Students choose whether to send class notes to Google for each request; they should not send sensitive information. AI output can be inaccurate and should be checked. Google and Vercel free tiers have limits and may change or incur charges depending on account settings; no paid service is required for the local fallback.
+The notebook's **Simplify Notes** and **Make Practice Quiz** buttons work without a key. The local simplifier extracts key excerpts rather than rewriting them, and the local quiz creates multiple-choice and fill-in prompts; review both against the original. Results are cached per page and regenerated only when notes change.
+
+To enable optional plain-English AI explanations, analogies, and quizzes, deploy `api/study.js` on Vercel and set `GEMINI_API_KEY`, `MARGINALIA_SUPABASE_URL`, and `MARGINALIA_SUPABASE_ANON_KEY` as Vercel environment variables. Run the updated SQL schema first for the per-user study cache. Signed-in students choose whether to send class notes to Google for each uncached request; guests and offline users use the local tools. Do not send sensitive information. AI output can be inaccurate and should be checked. Google and Vercel free tiers have limits and may change or incur charges depending on account settings.
 
 ## Publish a preview with GitHub Pages
 
 This static front end can be previewed from GitHub Pages: open the repository **Settings → Pages**, choose **Deploy from a branch**, select `main` and `/ (root)`, then save. The site URL will appear on the Pages settings screen.
 
-## Enable Google Classroom assignment sync
+## Import a calendar
 
-The Google Classroom connector runs on Supabase Edge Functions; OAuth secrets and encrypted refresh tokens stay server-side.
+Export an `.ics` file from your calendar, then choose **Study resources → Import .ics calendar**, or use the same option in the desk bell. The file is read in your browser and its events and dated tasks become reminders. Re-importing updates matching UIDs without removing other reminders; it does not subscribe or sync changes automatically. Dates are shown in the file's original timezone. Recurring, cancelled, incomplete and unsupported entries are skipped and counted in the import result.
 
-1. In Google Cloud Console, enable the **Google Classroom API**, configure the OAuth consent screen, and add your account as a test user while the app is in testing.
-2. Create an OAuth client ID of type **Web application**. Add this exact authorized redirect URI: `https://YOUR_PROJECT_REF.supabase.co/functions/v1/google-classroom`.
-3. Link the Supabase project and run `supabase/schema.sql` in its SQL Editor to add the private token and one-time OAuth state tables.
-4. Set Edge Function secrets (replace each placeholder with its value):
-
-   ```sh
-   supabase secrets set \
-     GOOGLE_CLIENT_ID=YOUR_GOOGLE_CLIENT_ID \
-     GOOGLE_CLIENT_SECRET=YOUR_GOOGLE_CLIENT_SECRET \
-     APP_URL=https://YOUR_DEPLOYED_MARGINALIA_URL \
-     TOKEN_ENCRYPTION_KEY=YOUR_BASE64_ENCODED_32_BYTE_KEY
-   ```
-
-   Generate the encryption key with `openssl rand -base64 32`. Never place the Google client secret, encryption key, or Supabase service-role key in the browser or Git.
-5. Deploy the function with `supabase functions deploy google-classroom`.
-6. In Marginalia, sign in, open **Study resources → Manage Google Classroom**, connect your account, then sync assignments. Google consent may be limited to test users until the OAuth app is verified.
-
-The connector requests read-only access to course lists and your coursework. It syncs published assignments into local postcard reminders; descriptions are limited to 2,000 characters, and assignment links open on Google Classroom. Disconnecting removes the connection and locally synced Classroom reminders. Manual reminders are kept.
+The earlier optional Google Classroom Edge Function is no longer used by the interface. If it was deployed or authorized separately, removing these controls does not remove that deployment or revoke Google access; manage those separately in Supabase and your Google Account.
 
 ## Included
 
@@ -79,14 +66,13 @@ The connector requests read-only access to course lists and your coursework. It 
 - Study session timer, optional Pomodoro, reflections, a flippable checkout card, and a searchable/exportable session history
 - Ambient rain/fire sounds generated in the browser
 - Personal study room setup with a local session launch and session history
-- Postcard-style notification browser and manually entered assignment reminders
-- Optional Google Classroom OAuth connector for published assignment syncing (requires setup above)
+- Postcard-style notification browser, manual reminders, and `.ics` calendar import
 - ACT, SAT, and AP resource links
 - Optional microphone recording and browser speech recognition where supported
 - Daily quote/vocabulary reminder while the site is open
 
 ## Prototype limitations
 
-Authentication and library sync require Supabase setup. Guest data is local only. Large images and recordings can exceed browser or database limits; recordings are limited to 2 MB. The study room is a private focus setup, not a shared room; live collaboration, chat, shared annotations, and friend connections are not available. Shared Community Shelf pages are visible to all signed-in users; share only material you have permission to share and never personal information. The suggestion box stores private suggestions in the user's library; it does not send them to a developer. Google Classroom syncing requires the setup above; Schoology and other platforms are not integrated. Live transcription depends on browser support and permission.
+Authentication and library sync require Supabase setup. Guest data is local only. Large images and recordings can exceed browser or database limits; recordings are limited to 2 MB. The study room is a private focus setup, not a shared room; live collaboration, chat, shared annotations, and friend connections are not available. Shared Community Shelf pages are visible to all signed-in users; share only material you have permission to share and never personal information. The suggestion box stores private suggestions in the user's library; it does not send them to a developer. Calendar imports are snapshots, not live subscriptions. Live transcription depends on browser support and permission.
 
 Before a student-facing launch, review privacy, consent, accessibility, and child-safety requirements. The Community Shelf has no moderation or reporting controls and is not suitable for a public student-facing launch without those safeguards. Do not store sensitive student information in this prototype.

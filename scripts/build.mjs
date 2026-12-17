@@ -13,6 +13,7 @@ for (const file of [
   "index.html",
   "styles.css",
   "app.js",
+  "calendar.js",
   "book-icon.svg",
   "node_modules/@supabase/supabase-js/dist/umd/supabase.js",
 ]) {

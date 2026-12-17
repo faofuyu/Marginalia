@@ -31,7 +31,7 @@
       <label for="student-password">Password</label>
       <input id="student-password" name="password" type="password" autocomplete="current-password" placeholder="At least 8 characters" required minlength="8">
       <button id="auth-submit" class="button primary wide" type="submit" disabled>Sign in</button>
-      <button id="guest-button" class="button secondary" type="button" disabled>Preview as Guest</button>
+      <button id="guest-button" class="button secondary" type="button">Try Without an Account (Guest Preview)</button>
       <p id="auth-message" class="auth-message" role="status" aria-live="polite"></p>
       <noscript>JavaScript is required for sign-in and guest preview. Your information will not be submitted without it.</noscript>
       <small id="auth-setup-hint" class="muted hidden">Authentication is not configured yet. See the Supabase setup instructions in the repository README.</small>
@@ -51,8 +51,9 @@
         <button class="nav-link" data-view="settings">⚙ <span>Profile &amp; settings</span></button>
       </nav>
       <button id="guide-button" class="button secondary small" type="button">? Library Guide</button>
+      <button id="about-button" class="button secondary small" type="button">About / Why I Built Marginalia</button>
       <button id="suggestion-button" class="button secondary small" type="button">Librarian's Suggestion Box</button>
-      <details class="sidebar-quote"><summary>Excerpt of the Day</summary><p id="daily-excerpt"></p></details>
+      <details class="sidebar-quote" id="excerpt-card"><summary>Excerpt of the Day</summary><p id="daily-excerpt"></p><div class="chips"><button id="save-excerpt" class="button secondary small" type="button">Save to Vision Board</button><button id="next-excerpt" class="button secondary small" type="button">Next Passage</button></div></details>
     </aside>
     <main class="main">
       <header class="topbar">
@@ -73,6 +74,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="supabase.js"></script>
   <script src="auth-config.js"></script>
+  <script src="calendar.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

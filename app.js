@@ -17,8 +17,15 @@ const VOCAB = [
 ];
 const EXCERPTS = [
   "“I declare after all there is no enjoyment like reading!” — Jane Austen, Pride and Prejudice",
-  "“There is no Frigate like a Book” — Emily Dickinson"
+  "“There is no Frigate like a Book” — Emily Dickinson",
+  "“I wandered lonely as a cloud / That floats on high o'er vales and hills” — William Wordsworth",
+  "“I am out with lanterns, looking for myself.” — Emily Dickinson"
 ];
+const REWARDS = {
+  nook: [["Rainy Alleyway", "🌧️"], ["Conservatory Greenhouse", "🌿"], ["Midnight Reading Room", "🌙"], ["Night Train", "🚂"]],
+  ends: [["Brass Lions", "🦁"], ["Sun & Moon", "☀️"], ["Perched Owls", "🦉"], ["Ionic Pillars", "🏛️"]],
+  trinket: [["Brass Candlestick", "🕯️"], ["Hourglass", "⌛"], ["Inkwell & Quill", "🪶"], ["Ceramic Mug", "☕"]]
+};
 const RESOURCES = [
   { exam: "ACT", title: "ACT test overview", detail: "Learn about the sections, timing, and question formats.", url: "https://www.act.org/content/act/en/products-and-services/the-act/test-preparation.html" },
   { exam: "SAT", title: "Official SAT practice", detail: "Free practice and preparation from College Board.", url: "https://satsuite.collegeboard.org/practice" },
@@ -52,6 +59,7 @@ let activeAuthUser = null;
 let isGuest = false;
 let syncRevision = null;
 let syncBlocked = false;
+let syncLoadFailed = false;
 let syncTimer = null;
 let syncQueue = Promise.resolve();
 let syncGeneration = 0;
@@ -73,6 +81,10 @@ let mediaRecorder = null;
 let recorderStream = null;
 let speechRecognition = null;
 let toastTimer = null;
+let excerptIndex = Math.floor(Date.now() / 86400000) % EXCERPTS.length;
+
+function currentExcerpt() { return EXCERPTS[excerptIndex]; }
+function showExcerpt() { document.getElementById("daily-excerpt").textContent = currentExcerpt(); }
 
 function loadState(userId) {
   try {
@@ -137,7 +149,7 @@ function queueSync() {
   return syncQueue;
 }
 
-async function loadAccountLibrary(userId) {
+async function loadAccountLibrary(userId, cacheRemote = true) {
   const localState = loadState(userId);
   const storedState = localStorage.getItem(`${STORAGE_KEY}:${userId}`);
   const metadataText = localStorage.getItem(`${STORAGE_KEY}:sync:${userId}`);
@@ -153,18 +165,32 @@ async function loadAccountLibrary(userId) {
   if (error) {
     console.error("Could not load the synced library.", error);
     syncBlocked = true;
+    syncLoadFailed = true;
     setSyncStatus("Couldn't load your synced library. Changes stay on this device until sync is restored.");
     return localState;
   }
   syncRevision = data?.revision ?? null;
+  syncLoadFailed = false;
+  syncBlocked = false;
   if (storedState && data && ((metadata?.dirty && metadata.revision !== data.revision) || !metadata)) {
     syncBlocked = true;
+    syncRevision = metadata?.revision ?? null;
     setSyncStatus("Sync paused: this device and your account both have library data. Your local data is preserved.");
     return localState;
   }
   if (metadata?.dirty) {
     setSyncStatus("Local changes are waiting to sync.");
     return localState;
+  }
+  if (data && cacheRemote) {
+    try {
+      localStorage.setItem(`${STORAGE_KEY}:${userId}`, JSON.stringify(data.data));
+      localStorage.setItem(`${STORAGE_KEY}:sync:${userId}`, JSON.stringify({ revision: data.revision, dirty: false }));
+    } catch (storageError) {
+      console.error("Could not cache the account library on this device.", storageError);
+      setSyncStatus("Couldn't save an offline copy on this device. Check browser storage.");
+      return { ...emptyState(), ...data.data };
+    }
   }
   setSyncStatus(data ? "Library synced to your account." : "A new library will sync to your account.");
   return data ? { ...emptyState(), ...data.data } : localState;
@@ -233,11 +259,15 @@ function dateLabel(date = new Date()) {
 }
 
 async function setAuthenticatedUser(user, isNewAccount = false, showLoginCheckin = true) {
-  const { data: profile, error } = await authClient
-    .from("profiles")
-    .select("username, display_name")
-    .eq("id", user.id)
-    .maybeSingle();
+  let profile, error;
+  try {
+    ({ data: profile, error } = await authClient
+      .from("profiles")
+      .select("username, display_name")
+      .eq("id", user.id)
+      .maybeSingle());
+  } catch (requestError) { error = requestError; }
+  if (isGuest) return;
   if (error || !profile) {
     console.warn("Could not load the account profile; using signup metadata.", error);
   }
@@ -247,11 +277,19 @@ async function setAuthenticatedUser(user, isNewAccount = false, showLoginCheckin
   const authEpoch = syncEpoch;
   syncRevision = null;
   syncBlocked = false;
-  const authenticatedProfile = profile || {
+  syncLoadFailed = false;
+  let cachedProfile = null;
+  try { cachedProfile = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:profile:${user.id}`) || "null"); }
+  catch (storageError) { console.error("Could not read the cached profile.", storageError); }
+  const authenticatedProfile = profile || cachedProfile || {
     username: String(user.user_metadata?.username || "").trim().toLowerCase(),
     display_name: String(user.user_metadata?.display_name || "").trim() || user.email || "Marginalia reader"
   };
   currentProfile = authenticatedProfile;
+  if (profile) {
+    try { localStorage.setItem(`${STORAGE_KEY}:profile:${user.id}`, JSON.stringify(profile)); }
+    catch (storageError) { console.error("Could not cache the profile.", storageError); }
+  }
   state = await loadAccountLibrary(user.id);
   if (activeAuthUser?.id !== user.id || syncEpoch !== authEpoch || isGuest) return;
   state.user = authenticatedProfile.display_name;
@@ -268,6 +306,7 @@ async function setAuthenticatedUser(user, isNewAccount = false, showLoginCheckin
     const metadata = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:sync:${user.id}`));
     if (metadata.dirty) save();
   }
+  retryPendingProfile();
   if (!state.onboardingComplete && (isNewAccount || !state.subjects.length)) openReaderSurvey();
   else if (showLoginCheckin) openCheckin();
 }
@@ -306,19 +345,22 @@ function subjectById(id) { return state.subjects.find(subject => subject.id === 
 function safeColor(value, fallback) { return /^#[0-9a-f]{6}$/i.test(value || "") ? value : fallback; }
 function topBookshelf() {
   const decorations = { flower: "✿", leaf: "❧", star: "✦", book: "✧" };
-  const books = subjects => subjects.map((subject, index) => `<button class="book ${["sage", "rose", "blue", "gold", "plum"].includes(subject.cover) ? `cover-${subject.cover}` : `cover-${["sage", "rose", "blue", "gold", "plum"][index % 5]}`}" data-book="${escapeHtml(subject.id)}">${escapeHtml(subject.name)}<small>${decorations[subject.decor] || "✧"} ${escapeHtml(subject.detail || "Study notes")}</small></button>`).join("");
+  const rewards = state.rewards || [];
+  const chosen = (type, legacy) => [...rewards].reverse().map(name => REWARDS[type].find(item => item[0] === name) || (name === legacy ? REWARDS[type][0] : null)).find(Boolean);
+  const nook = chosen("nook", "Book Nook");
+  const ends = chosen("ends", "Sculptural Bookends");
+  const trinket = chosen("trinket", "Desk Trinket");
+  const books = (subjects, includeNook = false) => subjects.map((subject, index) => `${includeNook && nook && index === Math.ceil(subjects.length / 2) ? `<span class="book-nook" aria-label="${escapeHtml(nook[0])}">${nook[1]}</span>` : ""}<button class="book ${["sage", "rose", "blue", "gold", "plum"].includes(subject.cover) ? `cover-${subject.cover}` : `cover-${["sage", "rose", "blue", "gold", "plum"][index % 5]}`}" data-book="${escapeHtml(subject.id)}">${escapeHtml(subject.name)}<small>${decorations[subject.decor] || "✧"} ${escapeHtml(subject.detail || "Study notes")}</small></button>`).join("") + (includeNook && nook && subjects.length < 2 ? `<span class="book-nook" aria-label="${escapeHtml(nook[0])}">${nook[1]}</span>` : "");
   const pennants = (state.pennants || []).map(pennant => `<span class="pennant" style="--pennant-bg:${safeColor(pennant.background, "#79564b")};--pennant-ink:${safeColor(pennant.ink, "#f5e7d0")}">${escapeHtml(pennant.name)}</span>`).join("");
-  const tiers = [...SHELVES, ...(state.customShelves || [])].map(shelf => {
+  const tiers = [...SHELVES, ...(state.customShelves || [])].map((shelf, tierIndex) => {
     const subjects = state.subjects.filter(subject => !subject.archivedYear && (subject.shelf || "Electives") === shelf);
-    const rewards = state.rewards || [];
-    return `<section class="shelf-tier"><h3>${escapeHtml(shelf)}</h3><div class="book-shelf">${rewards.includes("Sculptural Bookends") ? `<span class="shelf-ornament" aria-label="Sculptural bookend">❧</span>` : ""}${books(subjects) || `<span class="shelf-empty">Room for a book</span>`}${rewards.includes("Book Nook") ? `<span class="shelf-ornament" aria-label="Book nook">⌂</span>` : ""}${rewards.includes("Sculptural Bookends") ? `<span class="shelf-ornament" aria-label="Sculptural bookend">❧</span>` : ""}</div></section>`;
+    const bookend = ends ? `<span class="shelf-ornament" aria-label="${escapeHtml(ends[0])} bookend">${ends[1]}</span>` : "";
+    return `<section class="shelf-tier"><div class="shelf-heading"><h3>${escapeHtml(shelf)}</h3>${tierIndex === 0 && trinket ? `<span class="shelf-trinket" aria-label="${escapeHtml(trinket[0])}">${trinket[1]}</span>` : ""}</div><div class="book-shelf">${bookend}${books(subjects, true) || `<span class="shelf-empty">Room for a book</span>`}${bookend}</div></section>`;
   }).join("");
   const archived = state.subjects.filter(subject => subject.archivedYear);
-  const rewards = state.rewards || [];
   return `<div class="pennant-row">${pennants}</div>${tiers}
     <details class="shelf-tier"><summary>Archive Year (${archived.length})</summary><div class="book-shelf">${books(archived) || `<span class="shelf-empty">No archived books yet.</span>`}</div></details>
     <details class="shelf-tier"><summary>Community Shelf · read-only</summary><p class="muted">Read pages that other members chose to share. Shared pages are visible to every signed-in member.</p><button class="button secondary small" data-action="browse-community">Browse shared pages</button></details>
-    ${rewards.includes("Desk Trinket") ? `<p class="shelf-trinket" aria-label="Desk trinket">☕ ✿</p>` : ""}
     ${rewards.length ? `<p class="muted">Your shelf decorations: ${rewards.map(escapeHtml).join(" · ")}</p>` : ""}`;
 }
 function recentSessions(limit = 4) {
@@ -422,7 +464,7 @@ function renderBook(id) {
   const note = getNote(id, activePage);
   const pageCount = (state.notes[id].pages || []).length + 1;
   const paperClass = note.paper === "grid" ? "grid-paper" : note.paper === "dot" ? "dot-paper" : "";
-  const classNotes = `<div><h3>Class Notes</h3><div id="book-editor" class="paper ${paperClass} ${blurHighlights ? "blur-highlights" : ""}" contenteditable="true" aria-label="Editable class notes for ${escapeHtml(subject.name)}">${sanitizeNotes(note.html) || `<p>Start writing or upload a text file.</p>`}</div></div>`;
+  const classNotes = `<div><h3>Class Notes</h3><div id="book-editor" class="paper ${paperClass} ${blurHighlights ? "blur-highlights" : ""}" contenteditable="true" aria-label="Editable class notes for ${escapeHtml(subject.name)}" data-placeholder="Start writing or upload a text file.">${sanitizeNotes(note.html) || ""}</div></div>`;
   const recallNotes = `<div><h3>What I Know</h3><textarea id="recall-editor" class="paper recall-editor" aria-label="What I know for ${escapeHtml(subject.name)}" placeholder="Without looking at your notes, write what you remember.">${escapeHtml(note.recall || "")}</textarea></div>`;
   const audio = typeof note.audio === "string" && /^data:audio\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i.test(note.audio) ? `<audio controls src="${note.audio}"></audio>` : "";
   const cards = (note.cards || []).map(card => `<details class="note"><summary>${escapeHtml(card.question)}</summary><p>${escapeHtml(card.answer)}</p></details>`).join("");
@@ -446,8 +488,9 @@ function renderBook(id) {
       <button class="button small" data-action="save-notes">Save notes</button></div>
     <div class="${compareNotes ? "notes-compare" : ""}">${compareNotes ? classNotes + recallNotes : noteTab === "class" ? classNotes : recallNotes}</div>
     <section class="card pad" style="margin-top:16px"><div class="section-head"><h3>Practice cards</h3><button class="button secondary small" data-action="add-flashcard">＋ Add a card</button></div>${cards || `<p class="muted">Create a question and answer, then flip it to check your recall.</p>`}
-      <button class="button secondary small" data-action="make-questions">Simplify Notes &amp; Make 5 Practice Questions</button>
-      ${note.studyResult ? `<div class="recommend"><strong>Study guide</strong><p>${escapeHtml(note.studyResult.summary)}</p><ol>${note.studyResult.questions.map(question => `<li>${escapeHtml(question)}</li>`).join("")}</ol><small>${escapeHtml(note.studyResult.source)}</small></div>` : ""}
+      <div class="chips"><button class="button secondary small" data-action="simplify-notes">✨ Simplify Notes</button><button class="button secondary small" data-action="make-quiz">📝 Make Practice Quiz</button></div>
+      <p class="muted">Optional AI sends notes to Google only with your permission. Local tools work without AI; always check results against your notes.</p>
+      ${renderStudyTools(note)}
     </section>
     <section class="card pad" style="margin-top:16px"><h3>Next review</h3><p class="muted">${note.reviewDate ? `Suggested: ${escapeHtml(note.reviewDate)}` : "Choose a confidence stamp for this page."} Why this works: spacing reviews can support longer-term recall.</p><div class="chips">${[[1, "Need help"], [3, "Getting there"], [7, "Mostly ready"], [21, "Confident"]].map(([days, label]) => `<button class="chip" data-review-days="${days}">${label} · ${days} ${days === 1 ? "day" : "days"}</button>`).join("")}</div></section>
     <section class="card pad" style="margin-top:16px"><div class="section-head"><h3>Mind map</h3><div class="chips"><button class="button secondary small" data-action="map-add">＋ Shape</button><button class="button secondary small" data-action="map-connect" ${shapes.length < 2 ? "disabled" : ""}>Connect shapes</button></div></div><p class="muted">Drag a shape to move it. Use its edit button to rename or remove it.</p><div class="mind-map" id="mind-map"><svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">${lines}</svg>${shapes.map(shape => `<button class="map-shape map-${["oval", "box", "diamond", "sticky"].includes(shape.kind) ? shape.kind : "box"}" data-map-id="${escapeHtml(shape.id)}" style="left:${position(shape.x)}%;top:${position(shape.y)}%">${escapeHtml(shape.text)}</button>`).join("")}</div>${shapes.map(shape => `<button class="button quiet small" data-map-edit="${escapeHtml(shape.id)}">Edit ${escapeHtml(shape.text)}</button>`).join("")}</section>
@@ -601,20 +644,43 @@ function enableMindMapDrag(element) {
   });
 }
 
-function localStudyGuide(text) {
-  const sentences = text.split(/(?<=[.!?])\s+|\n+/).map(item => item.trim()).filter(Boolean);
-  const chunks = sentences.length ? sentences : [text.trim()];
-  const questions = Array.from({ length: 5 }, (_, index) => {
-    const sentence = chunks[index % chunks.length];
-    const words = sentence.match(/\b[a-zA-Z]{5,}\b/g) || [];
-    if (!words.length) return `Explain this in your own words: ${sentence.slice(0, 160)}`;
-    const word = words[index % words.length];
-    return sentence.replace(word, "_____").slice(0, 200);
-  });
-  return { summary: chunks.slice(0, 3).join(" ").slice(0, 600), questions, source: "Local practice prompts (review for accuracy)" };
+function renderStudyTools(note) {
+  const cache = note.studyCache || {};
+  const currentText = new DOMParser().parseFromString(note.html || "", "text/html").body.textContent.trim();
+  const simplified = cache.simplify?.text === currentText ? cache.simplify.result : null;
+  const quiz = cache.quiz?.text === currentText ? cache.quiz.result : null;
+  const summaryHtml = simplified ? `<div class="recommend"><strong>Gentle study guide</strong><ul>${simplified.bullets.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul>${simplified.analogy ? `<p>${escapeHtml(simplified.analogy)}</p>` : ""}<small>${escapeHtml(simplified.source)}</small></div>` : "";
+  const quizHtml = quiz ? `<form id="practice-quiz" class="recommend"><h3>Practice quiz</h3>${quiz.questions.map((question, index) => `<fieldset><legend>${index + 1}. ${escapeHtml(question.prompt)}</legend>${question.type === "choice" ? question.options.map(option => `<label class="quiz-option"><input type="radio" name="q${index}" value="${escapeHtml(option)}"> ${escapeHtml(option)}</label>`).join("") : `<label>Answer <input name="q${index}" autocomplete="off"></label>`}<p id="quiz-feedback-${index}" role="status"></p></fieldset>`).join("")}<button class="button secondary small" type="submit">Check answers</button><p><small>${escapeHtml(quiz.source)}</small></p></form>` : "";
+  return summaryHtml + quizHtml;
 }
 
-async function makeStudyGuide() {
+function localStudyTool(text, action) {
+  const chunks = text.split(/(?<=[.!?])\s+|\n+/).map(item => item.trim()).filter(Boolean);
+  if (action === "simplify") return {
+    bullets: chunks.slice(0, 6).map(item => item.slice(0, 500)),
+    analogy: "Try connecting each idea to something familiar, then explain the connection in your own words.",
+    source: "Local key excerpts, not an AI rewrite; check the original notes."
+  };
+  const words = [...new Set((text.match(/\b[a-zA-Z]{5,}\b/g) || []).map(word => word.toLowerCase()))];
+  if (!words.length) return null;
+  const questions = Array.from({ length: Math.min(5, Math.max(2, chunks.length * 2)) }, (_, index) => {
+    const sentence = chunks[index % chunks.length];
+    const candidates = sentence.match(/\b[a-zA-Z]{5,}\b/g) || [];
+    const answer = candidates[index % Math.max(1, candidates.length)] || words[0];
+    const prompt = sentence.toLowerCase().includes(answer.toLowerCase())
+      ? sentence.replace(new RegExp(`\\b${answer}\\b`, "i"), "_____").slice(0, 500)
+      : `Which word appeared in your notes?`;
+    if (index % 2) return { type: "blank", prompt, answer };
+    const alternatives = words.filter(word => word !== answer.toLowerCase()).slice(0, 2);
+    while (alternatives.length < 2) alternatives.push(alternatives.length ? "A different idea" : "Not mentioned");
+    const options = [answer, ...alternatives];
+    options.push(options.shift());
+    return { type: "choice", prompt, answer, options };
+  });
+  return { questions, source: "Local practice prompts; check for context and accuracy." };
+}
+
+async function makeStudyTool(action) {
   saveBookNotes();
   const subjectId = activeSubjectId;
   const page = activePage;
@@ -622,32 +688,36 @@ async function makeStudyGuide() {
   const note = getNote(subjectId, page);
   const text = new DOMParser().parseFromString(note.html || "", "text/html").body.textContent.trim();
   if (!text) { notify("Add some class notes first."); return; }
-  let guide = localStudyGuide(text);
-  if (!isGuest && text.length <= 12000 && window.confirm("Use the optional AI guide? This sends your class notes to Google Gemini. Don't send private or sensitive information. Cancel to use the free on-device practice prompts instead.")) {
+  if (note.studyCache?.[action]?.text === text) { render(); notify("Using your saved study material."); return; }
+  let guide = localStudyTool(text, action);
+  if (!guide) { notify("Add a few longer words to your notes to make a quiz."); return; }
+  if (!isGuest && navigator.onLine && text.length <= 12000 && window.confirm("Use the optional AI study tool? This sends your class notes to Google Gemini. Don't send private or sensitive information. Cancel to use the on-device tool instead.")) {
     try {
       const { data: sessionData, error } = await authClient.auth.getSession();
       if (error || !sessionData.session) throw error || new Error("Please sign in again.");
       const response = await fetch("/api/study", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessionData.session.access_token}` },
-        body: JSON.stringify({ text })
+        body: JSON.stringify({ text, action })
       });
       if (!response.ok) throw new Error("The AI guide is unavailable.");
       const result = await response.json();
-      if (typeof result.summary !== "string" || !Array.isArray(result.questions) || result.questions.length !== 5 || result.questions.some(question => typeof question !== "string")) {
-        throw new Error("The AI guide returned an invalid response.");
-      }
+      if (action === "simplify" && (!Array.isArray(result.bullets) || typeof result.analogy !== "string")) throw new Error("Invalid AI summary.");
+      if (action === "quiz" && (!Array.isArray(result.questions) || result.questions.some(q => !q || typeof q.prompt !== "string" || typeof q.answer !== "string" || !["choice", "blank"].includes(q.type) || (q.type === "choice" && !Array.isArray(q.options))))) throw new Error("Invalid AI quiz.");
       guide = result;
     } catch (error) {
       console.error("Could not generate an AI study guide.", error);
-      notify("AI unavailable; using free on-device practice prompts instead.");
+      notify("AI unavailable; using the on-device study tool instead.");
     }
   }
   if (!activeAuthUser || activeAuthUser.id !== userId) return;
-  getNote(subjectId, page).studyResult = guide;
+  const target = getNote(subjectId, page);
+  const currentText = new DOMParser().parseFromString(target.html || "", "text/html").body.textContent.trim();
+  if (currentText !== text) { notify("Your notes changed; please generate again."); return; }
+  target.studyCache = { ...target.studyCache, [action]: { text, result: guide } };
   save();
   if (activeSubjectId === subjectId && activePage === page) render();
-  if (guide.source !== "Local practice prompts (review for accuracy)") notify("Your AI study guide is ready. Check it for errors.");
+  notify("Your study material is ready. Check it against your notes.");
 }
 
 function renderCommunity() {
@@ -678,19 +748,23 @@ function renderCommunity() {
 function renderResources() {
   return `<section class="card pad"><div class="section-head"><div><h2>Study resources</h2><p class="muted">Official exam guides and a few places to begin.</p></div><select id="resource-filter"><option>All exams</option><option>ACT</option><option>SAT</option><option>AP Exams</option><option>General</option></select></div>
   <div class="resource-grid">${RESOURCES.map(resource => `<article class="resource" data-exam="${resource.exam}"><span class="chip">${resource.exam}</span><h3 style="margin:10px 0">${resource.title}</h3><p class="muted">${resource.detail}</p><a href="${resource.url}" target="_blank" rel="noopener noreferrer">Open resource ↗</a></article>`).join("")}</div></section>
-  <section class="card pad" style="margin-top:18px"><h3>Google Classroom</h3><p class="muted">Connect securely to sync published assignments into your desk-bell postcards. Schoology needs a separate integration.</p><button class="button secondary small" data-action="classroom-links">Manage Google Classroom</button></section>`;
+  <section class="card pad" style="margin-top:18px"><h3>Calendar reminders</h3><p class="muted">Import events from an .ics file into your desk-bell postcards. No school account connection is needed.</p><button class="button secondary small" data-action="import-calendar">Import .ics calendar</button></section>`;
 }
 
 function renderSettings() {
   if (isGuest) return `<section class="card pad"><h2>Guest preview</h2><p>Your guest library stays in this browser and does not sync. Sign in to manage account settings.</p></section>`;
+  let pendingProfile = null;
+  try { pendingProfile = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:pending-profile:${activeAuthUser.id}`) || "null"); }
+  catch (error) { console.error("Could not read the saved profile draft.", error); }
+  const formProfile = pendingProfile?.draft || currentProfile;
   return `<div class="settings-grid">
     ${syncBlocked ? `<section class="card pad"><h2>Library sync needs attention</h2><p class="muted">Your local library is preserved. Compare the account copy before choosing how to continue.</p><button class="button secondary" data-action="resolve-sync">Review sync options</button></section>` : ""}
     <section class="card pad">
       <h2>Profile</h2>
-      <p class="muted">Update the name and username shown around your library.</p>
+      <p class="muted">Update the name and username shown around your library. ${pendingProfile ? "A profile draft is saved on this device and still needs syncing. Review it before saving." : ""}</p>
       <form id="profile-form">
-        <label class="field">Display name<input name="display-name" value="${escapeHtml(currentProfile?.display_name || "")}" autocomplete="name" minlength="2" maxlength="40" required></label>
-        <label class="field">Username<input name="username" value="${escapeHtml(currentProfile?.username || "")}" autocomplete="username" minlength="3" maxlength="24" pattern="[A-Za-z0-9_]{3,24}" required><small class="muted">3–24 letters, numbers, or underscores. Usernames must be unique.</small></label>
+        <label class="field">Display name<input name="display-name" value="${escapeHtml(formProfile?.display_name || "")}" autocomplete="name" minlength="2" maxlength="40" required></label>
+        <label class="field">Username<input name="username" value="${escapeHtml(formProfile?.username || "")}" autocomplete="username" minlength="3" maxlength="24" pattern="[A-Za-z0-9_]{3,24}" required><small class="muted">3–24 letters, numbers, or underscores. Usernames must be unique.</small></label>
         <button class="button" type="submit">Save profile</button>
         <p id="profile-message" class="form-message" role="status" aria-live="polite"></p>
       </form>
@@ -779,6 +853,8 @@ function openReaderSurvey() {
       <label class="field">2. Optional GPA <input name="gpa" type="number" min="0" max="5" step="0.01"></label>
       <label class="field">Energy or stress today <select name="energy"><option value="">Prefer not to say</option><option value="low">Low energy / feeling stressed</option><option value="steady">Feeling steady</option><option value="high">Lots of energy</option></select></label>
       <label class="field">3. Current study habits <select name="habits"><option value="">Choose if you'd like</option><option value="reread">I mostly reread and highlight</option><option value="recall">I practice recalling without notes</option><option value="practice">I solve practice problems</option><option value="mixed">I use a mix of methods</option></select></label>
+      <label class="field">Free college pennant (optional): school name<input name="school" maxlength="50"></label>
+      <div class="chips"><label>Felt <input type="color" name="pennant-background" value="#79564b"></label><label>Lettering <input type="color" name="pennant-ink" value="#f5e7d0"></label></div>
       <div class="flex"><button type="button" class="button quiet" data-survey-skip>Skip survey</button><button class="button" type="submit">See my study prescription</button></div>
     </form>`);
   const finish = () => {
@@ -791,6 +867,8 @@ function openReaderSurvey() {
   dialog.querySelector("#reader-survey").addEventListener("submit", event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
+    const school = String(data.get("school") || "").trim();
+    if (school) state.pennants.push({ name: school, background: safeColor(data.get("pennant-background"), "#79564b"), ink: safeColor(data.get("pennant-ink"), "#f5e7d0") });
     const names = String(data.get("classes") || "").split(",").map(name => name.trim()).filter(Boolean).slice(0, 30);
     names.forEach(name => {
       if (!state.subjects.some(subject => subject.name.toLowerCase() === name.toLowerCase())) {
@@ -865,7 +943,21 @@ async function saveProfile(event) {
   }
   button.disabled = true;
   showSettingsMessage("profile-message", "Saving profile…");
+  const userId = activeAuthUser.id;
+  const nextProfile = { display_name: displayName, username };
+  const cachePending = () => {
+    const key = `${STORAGE_KEY}:pending-profile:${userId}`;
+    const previous = JSON.parse(localStorage.getItem(key) || "null");
+    localStorage.setItem(key, JSON.stringify({ base: previous?.base || currentProfile, draft: nextProfile }));
+    currentProfile = nextProfile;
+    state.user = displayName;
+    document.getElementById("user-name").textContent = displayName;
+    document.getElementById("user-avatar").textContent = displayName.charAt(0).toUpperCase() || "🌷";
+    save();
+    showSettingsMessage("profile-message", "Saved on this device. The username is not confirmed until the profile syncs.");
+  };
   try {
+    if (!navigator.onLine) { cachePending(); return; }
     const { data, error } = await authClient
       .from("profiles")
       .update({ display_name: displayName, username })
@@ -873,7 +965,10 @@ async function saveProfile(event) {
       .select("username, display_name")
       .single();
     if (error) throw error;
+    if (activeAuthUser?.id !== userId || isGuest) return;
     currentProfile = data;
+    localStorage.removeItem(`${STORAGE_KEY}:pending-profile:${userId}`);
+    localStorage.setItem(`${STORAGE_KEY}:profile:${userId}`, JSON.stringify(data));
     state.user = data.display_name;
     document.getElementById("user-name").textContent = data.display_name;
     document.getElementById("user-avatar").textContent = data.display_name.charAt(0).toUpperCase() || "🌷";
@@ -881,6 +976,13 @@ async function saveProfile(event) {
     showSettingsMessage("profile-message", "Profile saved.");
   } catch (error) {
     console.error("Could not update the account profile.", error);
+    if ((!navigator.onLine || /failed to fetch|networkerror/i.test(String(error?.message))) && activeAuthUser?.id === userId && !isGuest) {
+      try { cachePending(); } catch (storageError) {
+        console.error("Could not save the profile draft.", storageError);
+        showSettingsMessage("profile-message", "Couldn't save the profile on this device. Please keep this form open and try again.", true);
+      }
+      return;
+    }
     const message = error?.code === "23505"
       ? "That username is already taken. Choose another."
       : error instanceof Error
@@ -889,6 +991,34 @@ async function saveProfile(event) {
     showSettingsMessage("profile-message", message, true);
   } finally {
     button.disabled = false;
+  }
+}
+
+async function retryPendingProfile() {
+  if (!activeAuthUser || isGuest || !navigator.onLine) return;
+  const userId = activeAuthUser.id;
+  const key = `${STORAGE_KEY}:pending-profile:${userId}`;
+  const pendingText = localStorage.getItem(key);
+  if (!pendingText) return;
+  try {
+    const { base, draft } = JSON.parse(pendingText);
+    const { data, error } = await authClient.from("profiles").update(draft).eq("id", userId)
+      .eq("username", base.username).eq("display_name", base.display_name).select("username, display_name").maybeSingle();
+    if (error) throw error;
+    if (activeAuthUser?.id !== userId || isGuest || localStorage.getItem(key) !== pendingText) return;
+    if (!data) { notify("Profile changed elsewhere. Review your saved draft in Profile & settings."); return; }
+    localStorage.removeItem(key);
+    localStorage.setItem(`${STORAGE_KEY}:profile:${userId}`, JSON.stringify(data));
+    currentProfile = data;
+    state.user = data.display_name;
+    document.getElementById("user-name").textContent = data.display_name;
+    document.getElementById("user-avatar").textContent = data.display_name.charAt(0).toUpperCase() || "🌷";
+    save();
+    if (activeView === "settings") render();
+    notify("Your offline profile changes synced.");
+  } catch (error) {
+    console.error("Could not sync the saved profile draft.", error);
+    notify(error?.code === "23505" ? "That username is taken. Review your saved profile draft." : "Profile changes remain on this device. Review them in Profile & settings.");
   }
 }
 
@@ -944,22 +1074,23 @@ function openDialog(title, body, className = "") {
   return dialog;
 }
 
-function openCheckin(after = null) {
-  const dialog = openDialog("A little check-in 🌿", `<p>How's your headspace today?</p><div class="chips mood-options" style="margin:15px 0"><button class="chip">🌧️ A little low</button><button class="chip">☁️ Okay</button><button class="chip">🌤️ Pretty good</button><button class="chip">☀️ Great</button></div><div class="flex"><button class="button quiet" data-skip>Skip for now</button><button class="button" data-continue>Continue</button></div>`);
+function openCheckin(after = null, defaultSubjectId = "") {
+  const dialog = openDialog("A little check-in 🌿", `<p>How much capacity do you have today? Every choice counts equally.</p><div class="chips mood-options" style="margin:15px 0"><button class="chip" data-pace="10:5">Low Energy / Overwhelmed · Gentle Warmup</button><button class="chip" data-pace="25:5">Steady · Classic Rhythm</button><button class="chip" data-pace="45:10">Locked In · Deep Dive</button><button class="chip" data-pace="open">Open-Ended · Pressure-Free</button></div><div class="flex"><button class="button quiet" data-skip>Skip for now</button><button class="button" data-continue>Continue</button></div>`);
   dialog.querySelectorAll(".mood-options .chip").forEach(chip => chip.addEventListener("click", () => {
     dialog.querySelectorAll(".mood-options .chip").forEach(option => option.classList.remove("selected"));
     chip.classList.add("selected");
   }));
   const proceed = () => {
+    const suggestedPace = dialog.querySelector("[data-pace].selected")?.dataset.pace || "open";
     dialog.close();
-    if (after === "methods") openMethodPicker("session");
+    if (after === "methods") openMethodPicker("session", defaultSubjectId, suggestedPace);
     if (after === "signup") openMethodPicker("signup");
   };
   dialog.querySelector("[data-skip]").addEventListener("click", proceed);
   dialog.querySelector("[data-continue]").addEventListener("click", proceed);
 }
 
-function openMethodPicker(mode = "signup", defaultSubjectId = "") {
+function openMethodPicker(mode = "signup", defaultSubjectId = "", suggestedPace = "open") {
   const isSignup = mode === "signup";
   const selected = isSignup ? state.selectedMethods : [];
   const dialog = openDialog(isSignup ? "How do you usually like to study?" : "How would you like to study today?", `
@@ -967,7 +1098,7 @@ function openMethodPicker(mode = "signup", defaultSubjectId = "") {
     <details><summary>Why this works</summary><p class="muted">Retrieval, explanation, spacing, and mixing related topics can help learning. Choose what fits your energy today.</p></details>
     <div class="chips method-choices" style="margin:15px 0">${METHODS.map(method => `<button class="chip ${selected.includes(method) ? "selected" : ""}" data-method="${escapeHtml(method)}">${escapeHtml(method)}</button>`).join("")}</div>
     ${isSignup ? "" : `<div class="field"><label for="session-subject">Subject</label><select id="session-subject">${state.subjects.map(subject => `<option value="${escapeHtml(subject.id)}" ${defaultSubjectId === subject.id ? "selected" : ""}>${escapeHtml(subject.name)}</option>`).join("") || `<option value="">Add a subject first</option>`}</select></div><div id="method-recommendation" class="recommend"><strong>✦ What's recommended for the subjects you're taking</strong><span></span></div>
-      <label class="field">Choose your capacity today<select id="timer-preset"><option value="open">Open-ended stopwatch</option><option value="10:5">Low energy: 10 min focus / 5 min break</option><option value="25:5">Steady: 25 / 5</option><option value="45:10">Deep focus: 45 / 10</option><option value="custom">Custom</option></select></label>
+      <label class="field">Recommended pace (you can change it)<select id="timer-preset"><option value="open" ${suggestedPace === "open" ? "selected" : ""}>Pressure-Free · Open-ended stopwatch</option><option value="10:5" ${suggestedPace === "10:5" ? "selected" : ""}>Gentle Warmup · 10 min focus / 5 min break</option><option value="25:5" ${suggestedPace === "25:5" ? "selected" : ""}>Classic Rhythm · 25 / 5</option><option value="45:10" ${suggestedPace === "45:10" ? "selected" : ""}>Deep Dive · 45 / 10</option><option value="custom">Custom Pace</option></select></label>
       <div id="timer-custom" class="hidden"><label class="field">Focus minutes (1–120)<input id="focus-minutes" type="number" min="1" max="120" value="25"></label><label class="field">Break minutes (1–60)<input id="break-minutes" type="number" min="1" max="60" value="5"></label></div>
       <label class="field">For interleaving: topics to rotate (optional, comma-separated)<input id="rotation-topics" maxlength="300" placeholder="e.g. Fractions, geometry, algebra"></label><label class="field">Rotate every (minutes)<input id="rotation-minutes" type="number" min="1" max="120" value="10"></label><p class="muted">Stop whenever you need to; there is no penalty.</p>`}
     <div class="flex"><button class="button quiet" data-later>${isSignup ? "Maybe later" : "Not sure yet"}</button><button class="button" data-save>${isSignup ? "Save preferences" : "Start studying"}</button></div>`);
@@ -1027,7 +1158,8 @@ function openMethodPicker(mode = "signup", defaultSubjectId = "") {
 function startSession(subjectId, method, timer) {
   startedAt = Date.now();
   let lastPhase = "focus";
-  const dialog = openDialog("Your study session", `<p><strong>${escapeHtml(subjectById(subjectId)?.name || "Study session")}</strong> · ${escapeHtml(method)}</p><div id="session-clock" style="margin:22px 0;text-align:center;font:36px Georgia,serif">00:00</div>${timer.focus ? `<p id="timer-phase" class="recommend">Focus for up to ${timer.focus} minutes, then rest for ${timer.breakMinutes} minutes. You can finish early.</p>` : ""}${timer.topics.length ? `<p id="rotation-topic" class="recommend"></p>` : ""}<div class="field"><label for="session-reflection">A note for future you (optional)</label><textarea id="session-reflection" rows="3" placeholder="After today's session, I need to review..."></textarea></div><div class="flex"><button class="button secondary" data-end-session>Finish &amp; stamp</button><button class="button quiet" data-cancel-session>Cancel session</button></div>`);
+  let lastStretchCycle = -1;
+  const dialog = openDialog("Your study session", `<p><strong>${escapeHtml(subjectById(subjectId)?.name || "Study session")}</strong> · ${escapeHtml(method)}</p><div id="session-clock" style="margin:22px 0;text-align:center;font:36px Georgia,serif">00:00</div>${timer.focus ? `<p id="timer-phase" class="recommend">Focus for up to ${timer.focus} minutes, then rest for ${timer.breakMinutes} minutes. You can finish early.</p><p id="break-excerpt" class="note hidden"></p>` : ""}${timer.topics.length ? `<p id="rotation-topic" class="recommend"></p>` : ""}<div class="field"><label for="session-reflection">A note for future you (optional)</label><textarea id="session-reflection" rows="3" placeholder="After today's session, I need to review..."></textarea></div><div class="flex"><button class="button secondary" data-end-session>Wrap Up &amp; Save Progress</button><button class="button quiet" data-cancel-session>Cancel session</button></div>`);
   const updateClock = () => {
     const seconds = Math.floor((Date.now() - startedAt) / 1000);
     const clock = dialog.querySelector("#session-clock");
@@ -1037,8 +1169,17 @@ function startSession(subjectId, method, timer) {
       const cycleSeconds = (timer.focus + timer.breakMinutes) * 60;
       const inCycle = seconds % cycleSeconds;
       const phase = inCycle < focusSeconds ? "focus" : "break";
+      const cycle = Math.floor(seconds / cycleSeconds);
+      if (timer.focus > 60 && phase === "focus" && inCycle >= focusSeconds / 2 && cycle !== lastStretchCycle) {
+        lastStretchCycle = cycle;
+        notify("Halfway through this focus period. A gentle stretch may feel good.");
+      }
       displaySeconds = phase === "focus" ? focusSeconds - inCycle : cycleSeconds - inCycle;
       dialog.querySelector("#timer-phase").textContent = phase === "focus" ? "Focus time. You can finish whenever you like." : "Break time. You can finish whenever you like.";
+      document.getElementById("excerpt-card").classList.toggle("break-highlight", phase === "break");
+      const passage = dialog.querySelector("#break-excerpt");
+      passage.classList.toggle("hidden", phase !== "break");
+      passage.textContent = phase === "break" ? currentExcerpt() : "";
       if (phase !== lastPhase) {
         notify(phase === "break" ? "Focus complete—take a gentle break." : "Your break has ended; continue only if it feels right.");
         lastPhase = phase;
@@ -1053,6 +1194,7 @@ function startSession(subjectId, method, timer) {
   }, 1000);
   const cleanupSession = () => {
     if (dialog.open) return;
+    document.getElementById("excerpt-card").classList.remove("break-highlight");
     clearInterval(sessionTimer);
     sessionTimer = null;
     startedAt = null;
@@ -1060,6 +1202,7 @@ function startSession(subjectId, method, timer) {
   };
   dialog.addEventListener("close", cleanupSession);
   dialog.querySelector("[data-cancel-session]").addEventListener("click", () => {
+    document.getElementById("excerpt-card").classList.remove("break-highlight");
     clearInterval(sessionTimer);
     sessionTimer = null;
     startedAt = null;
@@ -1067,6 +1210,7 @@ function startSession(subjectId, method, timer) {
     dialog.close();
   });
   dialog.querySelector("[data-end-session]").addEventListener("click", () => {
+    document.getElementById("excerpt-card").classList.remove("break-highlight");
     const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
     const cycleSeconds = (timer.focus + timer.breakMinutes) * 60;
     const focusSeconds = timer.focus
@@ -1161,8 +1305,9 @@ function openArchiveForm() {
 }
 
 function openRewardPicker() {
+  const index = (state.rewards || []).length % 4;
   const dialog = openDialog("A little milestone", `<p>You earned ten more ink stamps. Choose one decoration to keep—your progress never resets.</p>
-    <div class="chips"><button class="button secondary" data-reward="Book Nook">Book Nook</button><button class="button secondary" data-reward="Sculptural Bookends">Sculptural Bookends</button><button class="button secondary" data-reward="Desk Trinket">Desk Trinket</button></div>`);
+    <div class="chips">${[["nook", "Book Nook"], ["ends", "Bookends"], ["trinket", "Desk Trinket"]].map(([type, label]) => `<button class="button secondary" data-reward="${escapeHtml(REWARDS[type][index][0])}">${REWARDS[type][index][1]} ${label}: ${escapeHtml(REWARDS[type][index][0])}</button>`).join("")}</div>`);
   dialog.querySelectorAll("[data-reward]").forEach(button => button.addEventListener("click", () => {
     state.rewards = [...(state.rewards || []), button.dataset.reward];
     state.pendingRewards = Math.max(0, (state.pendingRewards || 1) - 1);
@@ -1217,8 +1362,7 @@ function renderPostcardDialog() {
     ...state.assignments.map(task => ({
       message: task.title,
       details: [`${task.subject} · ${task.due}`, task.detail || "A new class assignment", ""],
-      source: task.platform,
-      url: task.url || ""
+      source: task.platform
     }))
   ];
   if (!cards.length) cards.push({ message: "Your desk is quiet for now.", details: ["No new reminders", "Your next study session is waiting", ""], source: "Marginalia" });
@@ -1227,29 +1371,18 @@ function renderPostcardDialog() {
     <div class="postcard-nav"><button class="button secondary" data-prev aria-label="Previous notification">←</button><span id="postcard-count" class="muted"></span><button class="button secondary" data-next aria-label="Next notification">→</button></div>
     <article class="postcard"><div class="postcard-top">POSTCARD <span style="float:right;border:1px dotted;padding:4px;font-size:9px;letter-spacing:1px">STAMP<br>HERE</span></div>
       <div class="postcard-body"><div class="postcard-message" id="postcard-message"></div><div class="postcard-details" id="postcard-details"></div></div>
-      <div id="postcard-link"></div>
       <div class="muted" style="margin-top:8px;font:12px Georgia,serif;letter-spacing:2px">FROM: <span id="postcard-source"></span></div></article>
-    <div class="flex" style="margin-top:14px"><div><button class="button quiet" data-platform-settings>Manage classroom links</button><button class="button quiet" data-add-reminder>＋ Add assignment reminder</button></div><button class="button" data-close-dialog>Done</button></div>`);
+    <div class="flex" style="margin-top:14px"><div><button class="button quiet" data-import-calendar>Import .ics calendar</button><button class="button quiet" data-add-reminder>＋ Add assignment reminder</button></div><button class="button" data-close-dialog>Done</button></div>`);
   const show = () => {
     const card = cards[index];
     dialog.querySelector("#postcard-message").textContent = card.message;
     dialog.querySelector("#postcard-source").textContent = card.source;
     dialog.querySelector("#postcard-count").textContent = `Postcard ${index + 1} of ${cards.length}`;
     dialog.querySelector("#postcard-details").innerHTML = card.details.map(detail => `<div>${escapeHtml(detail)}</div>`).join("");
-    const linkContainer = dialog.querySelector("#postcard-link");
-    linkContainer.replaceChildren();
-    if (typeof card.url === "string" && /^https:\/\/classroom\.google\.com(?:\/|$)/i.test(card.url)) {
-      const link = document.createElement("a");
-      link.href = card.url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.textContent = "Open assignment in Google Classroom ↗";
-      linkContainer.append(link);
-    }
   };
   dialog.querySelector("[data-prev]").addEventListener("click", () => { index = (index - 1 + cards.length) % cards.length; show(); });
   dialog.querySelector("[data-next]").addEventListener("click", () => { index = (index + 1) % cards.length; show(); });
-  dialog.querySelector("[data-platform-settings]").addEventListener("click", openClassroomSettings);
+  dialog.querySelector("[data-import-calendar]").addEventListener("click", () => { dialog.close(); openCalendarImport(); });
   dialog.querySelector("[data-add-reminder]").addEventListener("click", openAssignmentForm);
   show();
 }
@@ -1259,7 +1392,6 @@ function openAssignmentForm() {
     <div class="field"><label for="assignment-title">Assignment</label><input id="assignment-title" name="title" required maxlength="100" placeholder="Essay due Friday"></div>
     <div class="field"><label for="assignment-subject">Class or subject</label><input id="assignment-subject" name="subject" required maxlength="50" placeholder="English Literature"></div>
     <div class="field"><label for="assignment-due">Due date</label><input id="assignment-due" name="due" type="date" required></div>
-    <div class="field"><label for="assignment-platform">Source</label><select id="assignment-platform" name="platform"><option>Personal reminder</option><option>Google Classroom</option><option>Schoology</option><option>Other platform</option></select></div>
     <div class="flex"><button type="button" class="button quiet" data-close-dialog>Cancel</button><button class="button">Save reminder</button></div></form>`);
   dialog.querySelector("#assignment-form").addEventListener("submit", event => {
     event.preventDefault();
@@ -1268,7 +1400,7 @@ function openAssignmentForm() {
       title: data.get("title").trim(),
       subject: data.get("subject").trim(),
       due: new Date(`${data.get("due")}T12:00:00`).toLocaleDateString(),
-      platform: data.get("platform"),
+      platform: "Personal reminder",
       detail: ""
     });
     save();
@@ -1277,91 +1409,37 @@ function openAssignmentForm() {
   });
 }
 
-function openClassroomSettings() {
-  const dialog = openDialog("Google Classroom", `<p>Connect your school account to bring published assignments into your reminder postcards. Marginalia never asks for your Google password.</p>
-    <p id="classroom-status" class="recommend" role="status" aria-live="polite">Checking connection…</p>
-    <div class="flex"><button class="button" data-classroom-connect>Connect Google Classroom</button><button class="button secondary" data-classroom-sync>Sync assignments</button><button class="button quiet" data-classroom-disconnect>Disconnect</button></div>
-    <p class="muted">You can revoke access at any time from your Google Account. Only courses and your own coursework are requested.</p>
-    <div class="flex"><button class="button" data-close-dialog>Done</button></div>`);
-  const status = dialog.querySelector("#classroom-status");
-  const buttons = [...dialog.querySelectorAll("[data-classroom-connect], [data-classroom-sync], [data-classroom-disconnect]")];
-  const setBusy = busy => buttons.forEach(button => { button.disabled = busy; });
-  const showError = error => {
-    console.error("Google Classroom request failed.", error);
-    status.textContent = error instanceof Error ? error.message : "The connection isn't available. Check the setup instructions in README.";
-    status.classList.add("error");
-  };
-  const request = async action => {
-    if (!authClient || !activeAuthUser) throw new Error("Sign in to Marginalia before connecting Google Classroom.");
-    const { data, error } = await authClient.functions.invoke("google-classroom", { body: { action } });
-    if (error) throw error;
-    if (data?.error) throw new Error(data.error);
-    return data;
-  };
-  const refreshStatus = async () => {
+function openCalendarImport() {
+  const dialog = openDialog("Import calendar reminders", `<p>Choose an exported .ics file. It is read on this device; re-importing updates matching events without removing other reminders.</p><p class="muted">Recurring events are skipped; import individual occurrences instead. Dates are shown in the calendar's original time zone.</p><form id="calendar-form"><label class="field">Calendar file<input name="calendar" type="file" accept=".ics,text/calendar" required></label><button class="button" type="submit">Import reminders</button><p id="calendar-status" role="status" aria-live="polite"></p></form>`);
+  dialog.querySelector("#calendar-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const file = form.elements.calendar.files[0];
+    const status = dialog.querySelector("#calendar-status");
+    const userId = activeAuthUser?.id;
+    const button = form.querySelector("button");
+    if (!file || !/\.ics$/i.test(file.name)) { status.textContent = "Choose an .ics file."; return; }
+    if (file.size > 2 * 1024 * 1024) { status.textContent = "Choose a calendar file smaller than 2 MB."; return; }
+    button.disabled = true;
     try {
-      const result = await request("status");
-      status.classList.remove("error");
-      status.textContent = result.connected
-        ? `Connected${result.connectedAt ? ` since ${new Date(result.connectedAt).toLocaleDateString()}` : ""}. Sync when you're ready.`
-        : "Not connected yet. Connect your Google Classroom account to get started.";
+      const { events, skipped } = window.MarginaliaCalendar.parseCalendar(await file.text());
+      if (!activeAuthUser || activeAuthUser.id !== userId) return;
+      let added = 0, updated = 0;
+      const existing = new Map(state.assignments.filter(item => item.sourceId?.startsWith("ics:")).map(item => [item.sourceId, item]));
+      for (const item of events) {
+        const previous = existing.get(item.sourceId);
+        if (previous) { Object.assign(previous, item); updated++; }
+        else { state.assignments.push(item); existing.set(item.sourceId, item); added++; }
+      }
+      if (events.length) save();
+      document.getElementById("bell-count").textContent = getUnreadCount();
+      document.getElementById("bell-count").classList.toggle("hidden", getUnreadCount() < 1);
+      status.textContent = `Added ${added}, updated ${updated}, skipped ${skipped}. Recurring, cancelled, incomplete or unsupported events are skipped.`;
     } catch (error) {
-      showError(error);
-    }
-  };
-  dialog.querySelector("[data-classroom-connect]").addEventListener("click", async event => {
-    setBusy(true);
-    status.classList.remove("error");
-    status.textContent = "Opening Google authorization…";
-    try {
-      const result = await request("connect");
-      window.location.assign(result.authorizationUrl);
-    } catch (error) {
-      showError(error);
-      setBusy(false);
-    }
+      console.error("Could not import the calendar.", error);
+      status.textContent = error instanceof Error ? error.message : "Couldn't read that calendar.";
+    } finally { button.disabled = false; }
   });
-  dialog.querySelector("[data-classroom-sync]").addEventListener("click", async () => {
-    setBusy(true);
-    status.classList.remove("error");
-    status.textContent = "Fetching your published assignments…";
-    try {
-      const result = await request("sync");
-      const googleAssignments = (result.assignments || []).map(assignment => ({
-        title: assignment.title,
-        subject: assignment.subject,
-        due: assignment.dueDate ? new Date(`${assignment.dueDate}T12:00:00`).toLocaleDateString() : "No due date",
-        platform: "Google Classroom",
-        detail: String(assignment.description || "").slice(0, 2000),
-        url: assignment.url,
-        sourceId: `${assignment.courseId}:${assignment.id}`
-      }));
-      state.assignments = state.assignments.filter(assignment => assignment.platform !== "Google Classroom").concat(googleAssignments);
-      save();
-      status.classList.remove("error");
-      status.textContent = `${googleAssignments.length} published assignment${googleAssignments.length === 1 ? "" : "s"} synced. Open the desk bell to review them.`;
-      notify(`Synced ${googleAssignments.length} Google Classroom assignment${googleAssignments.length === 1 ? "" : "s"}.`);
-    } catch (error) {
-      showError(error);
-    } finally {
-      setBusy(false);
-    }
-  });
-  dialog.querySelector("[data-classroom-disconnect]").addEventListener("click", async () => {
-    setBusy(true);
-    try {
-      await request("disconnect");
-      state.assignments = state.assignments.filter(assignment => assignment.platform !== "Google Classroom");
-      save();
-      status.classList.remove("error");
-      status.textContent = "Google Classroom is disconnected. Your synced assignment postcards were removed.";
-    } catch (error) {
-      showError(error);
-    } finally {
-      setBusy(false);
-    }
-  });
-  refreshStatus();
 }
 
 function bindPageEvents() {
@@ -1384,7 +1462,7 @@ function bindPageEvents() {
   content.querySelectorAll("[data-action]").forEach(button => button.addEventListener("click", () => {
     const action = button.dataset.action;
     if (action === "start-session") openCheckin("methods");
-    if (action === "study-ideas") openMethodPicker("session");
+    if (action === "study-ideas") openCheckin("methods");
     if (action === "resolve-sync") openSyncOptions();
     if (action === "share-page") shareCommunityPage();
     if (action === "browse-community") browseCommunityShelf();
@@ -1394,7 +1472,7 @@ function bindPageEvents() {
       const subjectId = String(formData.get("focus-subject") || "");
       state.room = { ...state.room, name: roomName || "My focus nook", focusSubjectId: subjectId };
       save();
-      openMethodPicker("session", subjectId);
+      openCheckin("methods", subjectId);
     }
     if (action === "checkout-history") setView("checkout");
     if (action === "add-subject") openSubjectForm();
@@ -1435,7 +1513,8 @@ function bindPageEvents() {
     if (action === "edit-subject") openSubjectForm(subjectById(activeSubjectId));
     if (action === "save-notes") { saveBookNotes(); notify("Notes saved."); }
     if (action === "add-flashcard") { saveBookNotes(); addFlashcard(); }
-    if (action === "make-questions") makeStudyGuide();
+    if (action === "simplify-notes") makeStudyTool("simplify");
+    if (action === "make-quiz") makeStudyTool("quiz");
     if (action === "map-add") { saveBookNotes(); editMapShape(); }
     if (action === "map-connect") { saveBookNotes(); connectMapShapes(); }
     if (action === "notes-class" || action === "notes-recall") {
@@ -1462,7 +1541,7 @@ function bindPageEvents() {
       }, ".txt,.md,text/plain");
     }
     if (action === "record") startRecording();
-    if (action === "classroom-links") openClassroomSettings();
+    if (action === "import-calendar") openCalendarImport();
   }));
 
   content.querySelectorAll("[data-book]").forEach(book => book.addEventListener("click", () => {
@@ -1470,6 +1549,19 @@ function bindPageEvents() {
   }));
   content.querySelector("#book-editor")?.addEventListener("input", saveBookNotes);
   content.querySelector("#recall-editor")?.addEventListener("input", saveBookNotes);
+  content.querySelector("#practice-quiz")?.addEventListener("submit", event => {
+    event.preventDefault();
+    const note = getNote(activeSubjectId);
+    const cache = note.studyCache?.quiz;
+    const currentText = new DOMParser().parseFromString(note.html || "", "text/html").body.textContent.trim();
+    if (!cache || cache.text !== currentText) { notify("Your notes changed. Make a new quiz first."); return; }
+    const answers = new FormData(event.currentTarget);
+    cache.result.questions.forEach((question, index) => {
+      const answer = String(answers.get(`q${index}`) || "").trim();
+      const feedback = event.currentTarget.querySelector(`#quiz-feedback-${index}`);
+      feedback.textContent = !answer ? "Give it a try when you're ready." : answer.toLocaleLowerCase() === question.answer.trim().toLocaleLowerCase() ? "That's right!" : `Not quite. The suggested answer is: ${question.answer}`;
+    });
+  });
   content.querySelectorAll("[data-map-id]").forEach(enableMindMapDrag);
   content.querySelectorAll("[data-map-edit]").forEach(button => button.addEventListener("click", () => { saveBookNotes(); editMapShape(button.dataset.mapEdit); }));
   content.querySelectorAll("[data-review-days]").forEach(button => button.addEventListener("click", () => {
@@ -1780,22 +1872,6 @@ async function signOut() {
   setAuthMode("signin");
 }
 
-function handleClassroomReturn() {
-  const url = new URL(location.href);
-  const result = url.searchParams.get("classroom");
-  if (!result) return;
-  url.searchParams.delete("classroom");
-  history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  if (result === "connected") {
-    notify("Google Classroom connected. Sync assignments from the librarian's desk bell.");
-    openClassroomSettings();
-  } else if (result === "denied") {
-    notify("Google Classroom access wasn't approved.");
-  } else {
-    notify("Google Classroom couldn't connect. Check the setup and try again.");
-  }
-}
-
 function startGuestPreview() {
   syncEpoch++;
   isGuest = true;
@@ -1810,6 +1886,34 @@ function startGuestPreview() {
   document.getElementById("today-label").textContent = dateLabel();
   document.getElementById("sign-out").textContent = "Exit preview";
   setSyncStatus("Guest preview: your work stays in this browser and does not sync.");
+  applyTheme();
+  render();
+}
+
+async function retryLibrarySync() {
+  if (!activeAuthUser || isGuest) return;
+  retryPendingProfile();
+  if (!syncLoadFailed) {
+    const metadata = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:sync:${activeAuthUser.id}`) || "null");
+    if (!syncBlocked && metadata?.dirty) queueSync();
+    return;
+  }
+  const userId = activeAuthUser.id;
+  const epoch = syncEpoch;
+  const generation = syncGeneration;
+  const previousRevision = syncRevision;
+  const loaded = await loadAccountLibrary(userId, false);
+  if (!activeAuthUser || isGuest || activeAuthUser.id !== userId || syncEpoch !== epoch) return;
+  if (syncLoadFailed) return;
+  if (syncGeneration !== generation) {
+    syncBlocked = true;
+    syncRevision = previousRevision;
+    setSyncStatus("Sync paused: local changes occurred while checking the account copy. Review sync options.");
+    return;
+  }
+  state = loaded;
+  state.user = currentProfile.display_name;
+  if (!syncBlocked) save();
   applyTheme();
   render();
 }
@@ -1841,9 +1945,8 @@ async function initializeAuth() {
   try {
     const { data, error } = await authClient.auth.getSession();
     if (error) throw error;
-    if (data.session) {
+    if (data.session && !isGuest) {
       await setAuthenticatedUser(data.session.user, false, false);
-      if (activeAuthUser) handleClassroomReturn();
     }
   } catch (error) {
     console.error("Could not restore the Supabase session.", error);
@@ -1858,6 +1961,7 @@ document.getElementById("auth-form").addEventListener("submit", submitAuth);
 document.getElementById("guest-button").addEventListener("click", startGuestPreview);
 document.getElementById("sign-out").addEventListener("click", signOut);
 document.getElementById("guide-button").addEventListener("click", openWelcomeTour);
+document.getElementById("about-button").addEventListener("click", () => openDialog("About / Why I Built Marginalia", `<p>Marginalia is a gentle study space built around the idea that your wellbeing matters more than a streak or a perfect schedule.</p><p>Choose your pace, practice without judgment, and rest whenever you need to. Every completed session counts, however short. This is a learning tool, not mental-health care.</p><button class="button" data-close-dialog>Back to your library</button>`));
 document.getElementById("suggestion-button").addEventListener("click", openSuggestionBox);
 document.getElementById("theme-button").addEventListener("click", () => {
   state.theme = state.theme === "dusk" ? "warm" : "dusk";
@@ -1869,7 +1973,14 @@ document.getElementById("navigation").addEventListener("click", event => {
   if (button) { event.preventDefault(); setView(button.dataset.view); }
 });
 document.getElementById("bell-button").addEventListener("click", renderPostcardDialog);
-document.getElementById("daily-excerpt").textContent = EXCERPTS[Math.floor(Date.now() / 86400000) % EXCERPTS.length];
+window.addEventListener("online", retryLibrarySync);
+document.getElementById("next-excerpt").addEventListener("click", () => { excerptIndex = (excerptIndex + 1) % EXCERPTS.length; showExcerpt(); });
+document.getElementById("save-excerpt").addEventListener("click", () => {
+  state.boardItems.push({ text: currentExcerpt(), font: "Georgia", x: 8 + Math.random() * 48, y: 8 + Math.random() * 45 });
+  save();
+  notify("Passage saved to your vision board.");
+});
+showExcerpt();
 
 setAuthMode("signin");
 initializeAuth();

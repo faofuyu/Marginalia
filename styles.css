@@ -62,13 +62,19 @@ h3 { font-size: 17px; }
 .welcome.has-image:after { content: none; }
 .book-shelf { display: flex; align-items: end; gap: 10px; min-height: 180px; padding: 15px 12px 0; border: 8px solid #5b3825; border-top-width: 6px; border-bottom: 13px solid #6d452b; background: linear-gradient(90deg,#37251b,#5c3c28 10%,#49301f 90%,#332219); box-shadow: inset 0 0 20px #1e130d88,0 6px #a67a4d; }
 .shelf-tier { margin: 20px 0; }
+.shelf-heading { display: flex; justify-content: space-between; align-items: end; }
 .shelf-tier h3, .shelf-tier summary { margin-bottom: 8px; }
 .shelf-tier .book-shelf { min-height: 165px; overflow-x: auto; }
 .shelf-empty { color: #ead9bf; padding: 16px 0; }
 .shelf-ornament { color: #e8cda3; font: 40px Georgia,serif; }
 .shelf-trinket { color: var(--ink); font-size: 24px; }
+.book-nook { display: grid; flex: 0 0 56px; height: 110px; place-items: center; border: 5px solid #795536; border-radius: 30px 30px 0 0; background: linear-gradient(#344657, #826d58); box-shadow: inset 0 0 14px #171411; font-size: 26px; }
 .pennant-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 15px 0; }
-.pennant { display: inline-block; padding: 7px 20px 7px 9px; color: var(--pennant-ink); background: var(--pennant-bg); clip-path: polygon(0 0,100% 50%,0 100%); font-weight: 700; }
+.pennant { position: relative; isolation: isolate; max-width: 100%; padding: 9px 45px 9px 10px; color: var(--pennant-ink); overflow-wrap: anywhere; font-weight: 700; }
+.pennant::before { content: ""; position: absolute; z-index: -1; inset: 0; background: var(--pennant-bg); clip-path: polygon(0 0,calc(100% - 35px) 0,100% 50%,calc(100% - 35px) 100%,0 100%); }
+.sidebar-quote.break-highlight { outline: 3px solid #e6ca82; background: #57462e; }
+.quiz-option { display: block; margin: 6px 0; }
+#practice-quiz fieldset { margin: 12px 0; border: 1px solid var(--line); }
 .book { display: flex; position: relative; width: 78px; height: 140px; align-items: center; justify-content: center; padding: 8px; border-radius: 3px 5px 2px 2px; color: #fff3d9; box-shadow: inset 5px 0 #ffffff20,inset -4px 0 #24150c24,3px 2px 4px #1c100b66; writing-mode: vertical-rl; transform: rotate(180deg); text-align: center; font: 13px Georgia,serif; cursor: pointer; }
 .book:after { position: absolute; inset: 8px 6px; border: 1px solid #f1d8a777; content: ""; pointer-events: none; }
 .book small { margin-top: 8px; color: #f2dfbe; font: 10px sans-serif; }
@@ -104,6 +110,7 @@ h3 { font-size: 17px; }
 .flip-control { position: absolute; right: 10px; bottom: 10px; }
 .note { margin: 10px 0; padding: 10px; border: 1px dashed #b58b65; background: #fffaf1b8; font: italic 13px/1.5 Georgia,serif; }
 .paper { min-height: 270px; padding: 20px; border: 1px solid #e1d1b9; background: repeating-linear-gradient(0deg,#fffdf8 0 27px,#eadfce 28px); }
+.paper[contenteditable]:empty::before { content: attr(data-placeholder); color: var(--muted); pointer-events: none; }
 .paper.grid-paper { background: linear-gradient(#eadfce 1px,transparent 1px),linear-gradient(90deg,#eadfce 1px,transparent 1px),#fffdf8; background-size: 22px 22px; }
 .paper.dot-paper { background: radial-gradient(#cdbb9e 1px,transparent 1px),#fffdf8; background-size: 18px 18px; }
 .notes-compare { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
