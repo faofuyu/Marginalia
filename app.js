@@ -1,5 +1,6 @@
 const STORAGE_KEY = "marginalia-v1";
 const METHODS = ["Feynman", "Active recall", "Spaced repetition", "Interleaving", "Mind maps / graphic organizers", "Chunking", "Independent study"];
+const SHELVES = ["AP Classes", "Social Studies", "Math & Science", "World Languages", "Electives"];
 const QUOTES = [
   "You don't have to be perfect to make progress.",
   "A little progress each day adds up to big results.",
@@ -14,6 +15,17 @@ const VOCAB = [
   ["Resolute", "Firmly determined and unwavering"],
   ["Tenacity", "Holding onto a goal and refusing to let go"]
 ];
+const EXCERPTS = [
+  "“I declare after all there is no enjoyment like reading!” — Jane Austen, Pride and Prejudice",
+  "“There is no Frigate like a Book” — Emily Dickinson",
+  "“I wandered lonely as a cloud / That floats on high o'er vales and hills” — William Wordsworth",
+  "“I am out with lanterns, looking for myself.” — Emily Dickinson"
+];
+const REWARDS = {
+  nook: [["Rainy Alleyway", "🌧️"], ["Conservatory Greenhouse", "🌿"], ["Midnight Reading Room", "🌙"], ["Night Train", "🚂"]],
+  ends: [["Brass Lions", "🦁"], ["Sun & Moon", "☀️"], ["Perched Owls", "🦉"], ["Ionic Pillars", "🏛️"]],
+  trinket: [["Brass Candlestick", "🕯️"], ["Hourglass", "⌛"], ["Inkwell & Quill", "🪶"], ["Ceramic Mug", "☕"]]
+};
 const RESOURCES = [
   { exam: "ACT", title: "ACT test overview", detail: "Learn about the sections, timing, and question formats.", url: "https://www.act.org/content/act/en/products-and-services/the-act/test-preparation.html" },
   { exam: "SAT", title: "Official SAT practice", detail: "Free practice and preparation from College Board.", url: "https://satsuite.collegeboard.org/practice" },
@@ -33,19 +45,34 @@ const emptyState = () => ({
   boardImage: "",
   bannerImage: "",
   reflections: [],
-  shareProgress: false,
-  customStamps: [],
-  friendRequests: [],
-  room: { name: "Quiet Study Hall", noChat: false },
+  theme: "warm",
+  onboardingComplete: false,
+  customShelves: [],
+  pennants: [],
+  rewards: [],
+  room: { name: "My focus nook", focusSubjectId: "" },
   assignments: [],
   linkedPlatforms: []
 });
 let state = emptyState();
 let activeAuthUser = null;
+let isGuest = false;
+let syncRevision = null;
+let syncBlocked = false;
+let syncLoadFailed = false;
+let syncTimer = null;
+let syncQueue = Promise.resolve();
+let syncGeneration = 0;
+let syncEpoch = 0;
+let currentProfile = null;
 let authClient = null;
 let authMode = "signin";
 let activeView = "library";
 let activeSubjectId = null;
+let activePage = 0;
+let noteTab = "class";
+let compareNotes = false;
+let blurHighlights = false;
 let sessionTimer = null;
 let startedAt = null;
 let ambientContext = null;
@@ -54,6 +81,10 @@ let mediaRecorder = null;
 let recorderStream = null;
 let speechRecognition = null;
 let toastTimer = null;
+let excerptIndex = Math.floor(Date.now() / 86400000) % EXCERPTS.length;
+
+function currentExcerpt() { return EXCERPTS[excerptIndex]; }
+function showExcerpt() { document.getElementById("daily-excerpt").textContent = currentExcerpt(); }
 
 function loadState(userId) {
   try {
@@ -69,10 +100,105 @@ function save() {
   if (!activeAuthUser) return;
   try {
     localStorage.setItem(`${STORAGE_KEY}:${activeAuthUser.id}`, JSON.stringify(state));
+    if (!isGuest) {
+      localStorage.setItem(`${STORAGE_KEY}:sync:${activeAuthUser.id}`, JSON.stringify({ revision: syncRevision, dirty: true }));
+      syncGeneration++;
+      setSyncStatus(syncBlocked ? "Sync paused: this device has changes that need attention." : "Changes saved on this device; syncing…");
+      clearTimeout(syncTimer);
+      if (!syncBlocked) syncTimer = setTimeout(queueSync, 700);
+    }
   } catch (error) {
     console.error("Could not save Marginalia data.", error);
     notify("Couldn't save changes in this browser. Check available storage.");
   }
+}
+
+function setSyncStatus(message) {
+  document.getElementById("sync-status").textContent = message;
+}
+
+function queueSync() {
+  if (!activeAuthUser || isGuest || syncBlocked) return syncQueue;
+  const userId = activeAuthUser.id;
+  const epoch = syncEpoch;
+  const snapshot = JSON.parse(JSON.stringify(state));
+  const generation = syncGeneration;
+  syncQueue = syncQueue.then(async () => {
+    if (!activeAuthUser || isGuest || activeAuthUser.id !== userId || syncEpoch !== epoch || syncBlocked) return;
+    const { data: revision, error } = await authClient.rpc("save_library_state", {
+      p_data: snapshot,
+      p_expected_revision: syncRevision
+    });
+    if (!activeAuthUser || isGuest || activeAuthUser.id !== userId || syncEpoch !== epoch) return;
+    if (error) throw error;
+    if (revision == null) {
+      syncBlocked = true;
+      setSyncStatus("Sync paused: this library changed on another device. Your changes remain on this device; do not clear browser data.");
+      return;
+    }
+    syncRevision = revision;
+    const dirty = syncGeneration !== generation;
+    localStorage.setItem(`${STORAGE_KEY}:sync:${userId}`, JSON.stringify({ revision, dirty }));
+    setSyncStatus(dirty ? "Changes saved on this device; syncing…" : "Library synced to your account.");
+  }).catch(error => {
+    console.error("Library sync failed.", error);
+    if (activeAuthUser?.id === userId && !isGuest && syncEpoch === epoch) {
+      setSyncStatus("Couldn't sync. Your changes remain on this device. Check your connection and Supabase setup.");
+    }
+  });
+  return syncQueue;
+}
+
+async function loadAccountLibrary(userId, cacheRemote = true) {
+  const localState = loadState(userId);
+  const storedState = localStorage.getItem(`${STORAGE_KEY}:${userId}`);
+  const metadataText = localStorage.getItem(`${STORAGE_KEY}:sync:${userId}`);
+  const metadata = metadataText ? JSON.parse(metadataText) : null;
+  syncRevision = metadata?.revision ?? null;
+  let data;
+  let error;
+  try {
+    ({ data, error } = await authClient.from("library_states").select("data, revision").eq("user_id", userId).maybeSingle());
+  } catch (requestError) {
+    error = requestError;
+  }
+  if (error) {
+    console.error("Could not load the synced library.", error);
+    syncBlocked = true;
+    syncLoadFailed = true;
+    setSyncStatus("Couldn't load your synced library. Changes stay on this device until sync is restored.");
+    return localState;
+  }
+  syncRevision = data?.revision ?? null;
+  syncLoadFailed = false;
+  syncBlocked = false;
+  if (storedState && data && ((metadata?.dirty && metadata.revision !== data.revision) || !metadata)) {
+    syncBlocked = true;
+    syncRevision = metadata?.revision ?? null;
+    setSyncStatus("Sync paused: this device and your account both have library data. Your local data is preserved.");
+    return localState;
+  }
+  if (metadata?.dirty) {
+    setSyncStatus("Local changes are waiting to sync.");
+    return localState;
+  }
+  if (data && cacheRemote) {
+    try {
+      localStorage.setItem(`${STORAGE_KEY}:${userId}`, JSON.stringify(data.data));
+      localStorage.setItem(`${STORAGE_KEY}:sync:${userId}`, JSON.stringify({ revision: data.revision, dirty: false }));
+    } catch (storageError) {
+      console.error("Could not cache the account library on this device.", storageError);
+      setSyncStatus("Couldn't save an offline copy on this device. Check browser storage.");
+      return { ...emptyState(), ...data.data };
+    }
+  }
+  setSyncStatus(data ? "Library synced to your account." : "A new library will sync to your account.");
+  return data ? { ...emptyState(), ...data.data } : localState;
+}
+
+function applyTheme() {
+  document.documentElement.dataset.theme = state.theme === "dusk" ? "dusk" : "warm";
+  document.getElementById("theme-button").textContent = state.theme === "dusk" ? "Warm Parchment" : "Soft Dusk";
 }
 
 function escapeHtml(value = "") {
@@ -133,27 +259,56 @@ function dateLabel(date = new Date()) {
 }
 
 async function setAuthenticatedUser(user, isNewAccount = false, showLoginCheckin = true) {
-  const { data: profile, error } = await authClient
-    .from("profiles")
-    .select("username, display_name")
-    .eq("id", user.id)
-    .maybeSingle();
+  let profile, error;
+  try {
+    ({ data: profile, error } = await authClient
+      .from("profiles")
+      .select("username, display_name")
+      .eq("id", user.id)
+      .maybeSingle());
+  } catch (requestError) { error = requestError; }
+  if (isGuest) return;
   if (error || !profile) {
-    console.error("Could not load the account profile.", error);
-    await authClient.auth.signOut();
-    showAuthMessage("Your profile isn't set up yet. Run the Supabase SQL setup from the README, then try again.");
-    return;
+    console.warn("Could not load the account profile; using signup metadata.", error);
   }
   activeAuthUser = user;
-  state = loadState(user.id);
-  state.user = profile.display_name;
+  isGuest = false;
+  syncEpoch++;
+  const authEpoch = syncEpoch;
+  syncRevision = null;
+  syncBlocked = false;
+  syncLoadFailed = false;
+  let cachedProfile = null;
+  try { cachedProfile = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:profile:${user.id}`) || "null"); }
+  catch (storageError) { console.error("Could not read the cached profile.", storageError); }
+  const authenticatedProfile = profile || cachedProfile || {
+    username: String(user.user_metadata?.username || "").trim().toLowerCase(),
+    display_name: String(user.user_metadata?.display_name || "").trim() || user.email || "Marginalia reader"
+  };
+  currentProfile = authenticatedProfile;
+  if (profile) {
+    try { localStorage.setItem(`${STORAGE_KEY}:profile:${user.id}`, JSON.stringify(profile)); }
+    catch (storageError) { console.error("Could not cache the profile.", storageError); }
+  }
+  state = await loadAccountLibrary(user.id);
+  if (activeAuthUser?.id !== user.id || syncEpoch !== authEpoch || isGuest) return;
+  state.user = authenticatedProfile.display_name;
   document.getElementById("auth-screen").classList.add("hidden");
   document.getElementById("app").classList.remove("hidden");
-  document.getElementById("user-name").textContent = profile.display_name;
-  document.getElementById("user-avatar").textContent = profile.display_name.charAt(0).toUpperCase() || "🌷";
+  document.getElementById("user-name").textContent = authenticatedProfile.display_name;
+  document.getElementById("user-avatar").textContent = authenticatedProfile.display_name.charAt(0).toUpperCase() || "🌷";
+  document.getElementById("sign-out").textContent = "Sign out";
   document.getElementById("today-label").textContent = dateLabel();
+  applyTheme();
   render();
-  if (showLoginCheckin) openCheckin(isNewAccount ? "signup" : null);
+  if (!syncBlocked && !syncRevision) save();
+  else if (!syncBlocked && localStorage.getItem(`${STORAGE_KEY}:sync:${user.id}`)) {
+    const metadata = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:sync:${user.id}`));
+    if (metadata.dirty) save();
+  }
+  retryPendingProfile();
+  if (!state.onboardingComplete && (isNewAccount || !state.subjects.length)) openReaderSurvey();
+  else if (showLoginCheckin) openCheckin();
 }
 
 function showAuthMessage(message, isError = true) {
@@ -170,7 +325,7 @@ function setView(view) {
 }
 
 function render() {
-  const titles = { library: "My library", vision: "Vision board", checkout: "Quiet Hours Slip", community: "Community study room", resources: "Study resources" };
+  const titles = { library: "My library", vision: "Vision board", checkout: "Quiet Hours Slip", community: "My study room", resources: "Study resources", about: "About & science", settings: "Profile & settings" };
   document.getElementById("page-title").textContent = activeSubjectId ? subjectById(activeSubjectId)?.name || "Subject book" : titles[activeView] || "My library";
   document.getElementById("bell-count").textContent = getUnreadCount();
   document.getElementById("bell-count").classList.toggle("hidden", getUnreadCount() < 1);
@@ -180,15 +335,33 @@ function render() {
   else if (activeView === "vision") content.innerHTML = renderVisionBoard();
   else if (activeView === "checkout") content.innerHTML = renderCheckoutHistory();
   else if (activeView === "community") content.innerHTML = renderCommunity();
+  else if (activeView === "settings") content.innerHTML = renderSettings();
+  else if (activeView === "about") content.innerHTML = renderAbout();
   else content.innerHTML = renderResources();
   bindPageEvents();
 }
 
 function subjectById(id) { return state.subjects.find(subject => subject.id === id); }
+function safeColor(value, fallback) { return /^#[0-9a-f]{6}$/i.test(value || "") ? value : fallback; }
 function topBookshelf() {
-  if (!state.subjects.length) return `<div class="muted">Your shelf is waiting for its first book.</div>`;
   const decorations = { flower: "✿", leaf: "❧", star: "✦", book: "✧" };
-  return `<div class="book-shelf">${state.subjects.map((subject, index) => `<button class="book ${["sage", "rose", "blue", "gold", "plum"].includes(subject.cover) ? `cover-${subject.cover}` : `cover-${["sage", "rose", "blue", "gold", "plum"][index % 5]}`}" data-book="${escapeHtml(subject.id)}">${escapeHtml(subject.name)}<small>${decorations[subject.decor] || "✧"} ${escapeHtml(subject.detail || "Study notes")}</small></button>`).join("")}</div>`;
+  const rewards = state.rewards || [];
+  const chosen = (type, legacy) => [...rewards].reverse().map(name => REWARDS[type].find(item => item[0] === name) || (name === legacy ? REWARDS[type][0] : null)).find(Boolean);
+  const nook = chosen("nook", "Book Nook");
+  const ends = chosen("ends", "Sculptural Bookends");
+  const trinket = chosen("trinket", "Desk Trinket");
+  const books = (subjects, includeNook = false) => subjects.map((subject, index) => `${includeNook && nook && index === Math.ceil(subjects.length / 2) ? `<span class="book-nook" aria-label="${escapeHtml(nook[0])}">${nook[1]}</span>` : ""}<button class="book ${["sage", "rose", "blue", "gold", "plum"].includes(subject.cover) ? `cover-${subject.cover}` : `cover-${["sage", "rose", "blue", "gold", "plum"][index % 5]}`}" data-book="${escapeHtml(subject.id)}">${escapeHtml(subject.name)}<small>${decorations[subject.decor] || "✧"} ${escapeHtml(subject.detail || "Study notes")}</small></button>`).join("") + (includeNook && nook && subjects.length < 2 ? `<span class="book-nook" aria-label="${escapeHtml(nook[0])}">${nook[1]}</span>` : "");
+  const pennants = (state.pennants || []).map(pennant => `<span class="pennant" style="--pennant-bg:${safeColor(pennant.background, "#79564b")};--pennant-ink:${safeColor(pennant.ink, "#f5e7d0")}">${escapeHtml(pennant.name)}</span>`).join("");
+  const tiers = [...SHELVES, ...(state.customShelves || [])].map((shelf, tierIndex) => {
+    const subjects = state.subjects.filter(subject => !subject.archivedYear && (subject.shelf || "Electives") === shelf);
+    const bookend = ends ? `<span class="shelf-ornament" aria-label="${escapeHtml(ends[0])} bookend">${ends[1]}</span>` : "";
+    return `<section class="shelf-tier"><div class="shelf-heading"><h3>${escapeHtml(shelf)}</h3>${tierIndex === 0 && trinket ? `<span class="shelf-trinket" aria-label="${escapeHtml(trinket[0])}">${trinket[1]}</span>` : ""}</div><div class="book-shelf">${bookend}${books(subjects, true) || `<span class="shelf-empty">Room for a book</span>`}${bookend}</div></section>`;
+  }).join("");
+  const archived = state.subjects.filter(subject => subject.archivedYear);
+  return `<div class="pennant-row">${pennants}</div>${tiers}
+    <details class="shelf-tier"><summary>Archive Year (${archived.length})</summary><div class="book-shelf">${books(archived) || `<span class="shelf-empty">No archived books yet.</span>`}</div></details>
+    <details class="shelf-tier"><summary>Community Shelf · read-only</summary><p class="muted">Read pages that other members chose to share. Shared pages are visible to every signed-in member.</p><button class="button secondary small" data-action="browse-community">Browse shared pages</button></details>
+    ${rewards.length ? `<p class="muted">Your shelf decorations: ${rewards.map(escapeHtml).join(" · ")}</p>` : ""}`;
 }
 function recentSessions(limit = 4) {
   return state.sessions.slice().reverse().slice(0, limit);
@@ -212,6 +385,8 @@ function renderLibrary() {
       </div>
       <section class="card pad">
         <div class="section-head"><h2>Your bookshelf</h2><button class="button quiet small" data-action="add-subject">＋ Add a subject</button></div>
+        <div class="chips"><button class="button secondary small" data-action="add-shelf">＋ Custom shelf</button><button class="button secondary small" data-action="add-pennant">＋ College pennant</button><button class="button secondary small" data-action="archive-year">Archive year</button></div>
+        ${state.pendingRewards ? `<p class="recommend">You have ${state.pendingRewards} decoration ${state.pendingRewards === 1 ? "reward" : "rewards"} to choose. <button class="button secondary small" data-action="choose-reward">Choose reward</button></p>` : ""}
         ${topBookshelf()}
         <div class="shelf-caption"><span>${state.subjects.length} subject books</span><button class="button quiet small" data-action="add-subject">Organize shelves ↗</button></div>
       </section>
@@ -258,8 +433,8 @@ function renderCheckoutHistory() {
     <div class="section-head"><div><h3>${escapeHtml(subjectById(session.subjectId)?.name || session.subjectName || "Study session")}</h3><span class="muted">${escapeHtml(session.date || "Date not recorded")} · ${escapeHtml(session.method || "Independent study")}</span></div><strong>${escapeHtml(session.durationText || `${session.duration || 0} min`)}</strong></div>
     ${session.reflection ? `<div class="note">${escapeHtml(session.reflection)}</div>` : ""}
   </article>`).join("");
-  return `<section class="card pad"><div class="section-head"><div><h2>Your Quiet Hours Slip</h2><p class="muted">Every finished study session is saved here on this device.</p></div><button class="button secondary small" data-action="export-sessions">Download history</button></div>
-    <div class="chips" style="margin-bottom:16px"><span class="chip">${sessions.length} sessions</span><span class="chip">${totalMinutes} total minutes</span><span class="chip">Most used: ${escapeHtml(mostUsedMethod()[0])}</span></div>
+  return `<section class="card pad"><div class="section-head"><div><h2>Your Quiet Hours Slip</h2><p class="muted">Every finished study session appears here. Check the sync status above for account backup.</p></div><button class="button secondary small" data-action="export-sessions">Download history</button></div>
+    <div class="chips" style="margin-bottom:16px"><span class="chip">${sessions.length} cumulative ink stamps</span><span class="chip">${totalMinutes} total minutes</span><span class="chip">Most used: ${escapeHtml(mostUsedMethod()[0])}</span></div>
     ${filter}
     <div id="session-history">${rows || `<p class="muted">No study sessions yet. Start a session from My Library and your checkout slip will fill in here.</p>`}</div>
   </section>`;
@@ -279,49 +454,293 @@ function renderVisionBoard() {
     </div></div>
     <div class="toolbar"><button data-action="add-text">＋ Text box</button><select id="board-font" aria-label="Text box font"><option>Georgia</option><option>Arial</option><option>Trebuchet MS</option><option>Courier New</option><option>cursive</option></select><button data-action="save-board">Save board</button></div>
     <div class="board" id="vision-board" ${bg}>${state.boardItems.map((item, index) => `<div class="board-item" data-board-item="${index}" style="left:${item.x}%;top:${item.y}%;font-family:${escapeHtml(item.font)}"><textarea aria-label="Vision board text">${escapeHtml(item.text)}</textarea><button class="button quiet small" data-action="delete-board-item" data-index="${index}" aria-label="Remove text box">×</button></div>`).join("")}</div>
-    <p class="muted">Drag and resize text boxes; edits are saved in this browser.</p>
+    <p class="muted">Drag and resize text boxes; check the sync status above for account backup.</p>
   </section>`;
 }
 
 function renderBook(id) {
   const subject = subjectById(id);
   if (!subject) return `<p>That subject book is no longer on the shelf.</p>`;
-  const note = state.notes[id] || { html: "", paper: "line" };
+  const note = getNote(id, activePage);
+  const pageCount = (state.notes[id].pages || []).length + 1;
   const paperClass = note.paper === "grid" ? "grid-paper" : note.paper === "dot" ? "dot-paper" : "";
+  const classNotes = `<div><h3>Class Notes</h3><div id="book-editor" class="paper ${paperClass} ${blurHighlights ? "blur-highlights" : ""}" contenteditable="true" aria-label="Editable class notes for ${escapeHtml(subject.name)}" data-placeholder="Start writing or upload a text file.">${sanitizeNotes(note.html) || ""}</div></div>`;
+  const recallNotes = `<div><h3>What I Know</h3><textarea id="recall-editor" class="paper recall-editor" aria-label="What I know for ${escapeHtml(subject.name)}" placeholder="Without looking at your notes, write what you remember.">${escapeHtml(note.recall || "")}</textarea></div>`;
+  const audio = typeof note.audio === "string" && /^data:audio\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i.test(note.audio) ? `<audio controls src="${note.audio}"></audio>` : "";
+  const cards = (note.cards || []).map(card => `<details class="note"><summary>${escapeHtml(card.question)}</summary><p>${escapeHtml(card.answer)}</p></details>`).join("");
+  const shapes = Array.isArray(note.mapShapes) ? note.mapShapes : [];
+  const links = Array.isArray(note.mapLinks) ? note.mapLinks : [];
+  const position = value => Math.max(0, Math.min(100, Number(value) || 0));
+  const lines = links.map(link => {
+    const from = shapes.find(shape => shape.id === link.from);
+    const to = shapes.find(shape => shape.id === link.to);
+    return from && to ? `<line x1="${position(from.x)}" y1="${position(from.y)}" x2="${position(to.x)}" y2="${position(to.y)}"></line>` : "";
+  }).join("");
   return `<section class="card pad">
     <div class="section-head"><div><h2>${escapeHtml(subject.name)}</h2><p class="muted">${escapeHtml(subject.detail || "Your subject book")}</p></div>
       <div class="chips"><button class="button secondary small" data-action="edit-subject">Decorate book</button><button class="button secondary small" data-action="record">🎙 Record lesson</button><button class="button secondary small" data-action="upload-notes">Upload notes</button><button class="button quiet small" data-action="back-library">← Bookshelf</button></div></div>
-    <div class="toolbar"><button data-format="bold"><b>B</b></button><button data-format="italic"><i>I</i></button><button data-format="underline"><u>U</u></button><button data-format="strikeThrough"><s>S</s></button><button data-action="highlight">Highlight</button><button data-action="margin-note">Margin note</button><button data-action="sticky-note">Sticky note</button>
+    <button class="button quiet small" data-action="share-page">Share this page to the Community Shelf</button>
+    <div class="toolbar"><button data-action="page-prev" ${activePage === 0 ? "disabled" : ""}>← Previous page</button><span class="chip">Page ${activePage + 1} of ${pageCount}</span><button data-action="page-next" ${activePage + 1 >= pageCount ? "disabled" : ""}>Next page →</button><button data-action="page-add">＋ Add page</button></div>
+    <div class="toolbar"><button data-action="notes-class" aria-pressed="${noteTab === "class"}">Class Notes</button><button data-action="notes-recall" aria-pressed="${noteTab === "recall"}">What I Know</button><button data-action="notes-compare" aria-pressed="${compareNotes}">${compareNotes ? "Close comparison" : "Compare side-by-side"}</button></div>
+    <details><summary>Why this works</summary><p class="muted">Recalling before checking lets you practice retrieval and notice what to revisit.</p></details>
+    <div class="toolbar"><button data-format="bold"><b>B</b></button><button data-format="italic"><i>I</i></button><button data-format="underline"><u>U</u></button><button data-format="strikeThrough"><s>S</s></button><button data-action="highlight">Highlight</button><button data-action="blur-highlights" aria-pressed="${blurHighlights}">${blurHighlights ? "Reveal highlights" : "Blur highlights"}</button><button data-action="margin-note">Margin note</button><button data-action="sticky-note">Sticky note</button>
       <select data-paper><option value="line" ${note.paper === "line" ? "selected" : ""}>Lined paper</option><option value="grid" ${note.paper === "grid" ? "selected" : ""}>Grid paper</option><option value="dot" ${note.paper === "dot" ? "selected" : ""}>Dot paper</option></select>
       <button class="button small" data-action="save-notes">Save notes</button></div>
-    <div id="book-editor" class="paper ${paperClass}" contenteditable="true" aria-label="Editable notes for ${escapeHtml(subject.name)}">${sanitizeNotes(note.html) || `<h3>${escapeHtml(subject.name)} notes</h3><p>Start writing your notes here. Select text to format, highlight, underline, or strike through it.</p>`}</div>
-    <section class="card pad" style="margin-top:16px"><div class="section-head"><h3>Lesson recordings &amp; transcripts</h3></div><div id="recording-status" class="muted">Record a lesson to add audio and a transcript here.</div></section>
+    <div class="${compareNotes ? "notes-compare" : ""}">${compareNotes ? classNotes + recallNotes : noteTab === "class" ? classNotes : recallNotes}</div>
+    <section class="card pad" style="margin-top:16px"><div class="section-head"><h3>Practice cards</h3><button class="button secondary small" data-action="add-flashcard">＋ Add a card</button></div>${cards || `<p class="muted">Create a question and answer, then flip it to check your recall.</p>`}
+      <div class="chips"><button class="button secondary small" data-action="simplify-notes">✨ Simplify Notes</button><button class="button secondary small" data-action="make-quiz">📝 Make Practice Quiz</button></div>
+      <p class="muted">Optional AI sends notes to Google only with your permission. Local tools work without AI; always check results against your notes.</p>
+      ${renderStudyTools(note)}
+    </section>
+    <section class="card pad" style="margin-top:16px"><h3>Next review</h3><p class="muted">${note.reviewDate ? `Suggested: ${escapeHtml(note.reviewDate)}` : "Choose a confidence stamp for this page."} Why this works: spacing reviews can support longer-term recall.</p><div class="chips">${[[1, "Need help"], [3, "Getting there"], [7, "Mostly ready"], [21, "Confident"]].map(([days, label]) => `<button class="chip" data-review-days="${days}">${label} · ${days} ${days === 1 ? "day" : "days"}</button>`).join("")}</div></section>
+    <section class="card pad" style="margin-top:16px"><div class="section-head"><h3>Mind map</h3><div class="chips"><button class="button secondary small" data-action="map-add">＋ Shape</button><button class="button secondary small" data-action="map-connect" ${shapes.length < 2 ? "disabled" : ""}>Connect shapes</button></div></div><p class="muted">Drag a shape to move it. Use its edit button to rename or remove it.</p><div class="mind-map" id="mind-map"><svg aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">${lines}</svg>${shapes.map(shape => `<button class="map-shape map-${["oval", "box", "diamond", "sticky"].includes(shape.kind) ? shape.kind : "box"}" data-map-id="${escapeHtml(shape.id)}" style="left:${position(shape.x)}%;top:${position(shape.y)}%">${escapeHtml(shape.text)}</button>`).join("")}</div>${shapes.map(shape => `<button class="button quiet small" data-map-edit="${escapeHtml(shape.id)}">Edit ${escapeHtml(shape.text)}</button>`).join("")}</section>
+    <section class="card pad" style="margin-top:16px"><h3>Feel confident about this page? Record!</h3><p class="muted">Explain the idea in your own words. Recording requires microphone permission; live transcription depends on your browser.</p><div id="recording-status">${audio}${note.transcript ? `<p>Transcript: ${escapeHtml(note.transcript)}</p>` : `<span class="muted">No recording yet.</span>`}</div></section>
     <input id="note-file" type="file" accept=".txt,.md,.html,.pdf,.doc,.docx" hidden>
   </section>`;
 }
 
+function getNote(subjectId, page = activePage) {
+  if (!state.notes[subjectId]) state.notes[subjectId] = { html: "", paper: "line" };
+  const book = state.notes[subjectId];
+  if (page === 0) return book;
+  if (!Array.isArray(book.pages)) book.pages = [];
+  if (!book.pages[page - 1]) book.pages[page - 1] = { html: "", paper: "line" };
+  return book.pages[page - 1];
+}
+
+async function shareCommunityPage() {
+  if (isGuest) { notify("Sign in to share a page."); return; }
+  saveBookNotes();
+  const text = new DOMParser().parseFromString(getNote(activeSubjectId).html || "", "text/html").body.textContent.trim();
+  if (!text || text.length > 20000) { notify("Add class notes of 1–20,000 characters before sharing."); return; }
+  const title = `${subjectById(activeSubjectId)?.name || "Notebook"} · Page ${activePage + 1}`.slice(0, 100);
+  if (!window.confirm("Share a text-only copy of this page's Class Notes with all signed-in Marginalia members? Do not share personal or sensitive information. You can remove your copy later.")) return;
+  try {
+    const { error } = await authClient.from("community_pages").insert({ owner_id: activeAuthUser.id, title, body: text });
+    if (error) throw error;
+    notify("Your page was shared to the Community Shelf.");
+  } catch (error) {
+    console.error("Could not share the notebook page.", error);
+    notify("Couldn't share this page. Check your connection and Supabase setup.");
+  }
+}
+
+async function browseCommunityShelf() {
+  if (isGuest) { notify("Sign in to browse the Community Shelf."); return; }
+  const dialog = openDialog("Community Shelf", `<p id="community-loading">Loading shared pages…</p>`);
+  let data;
+  let error;
+  try {
+    ({ data, error } = await authClient.from("community_pages").select("id, owner_id, title, body, created_at").order("created_at", { ascending: false }).limit(50));
+  } catch (requestError) {
+    error = requestError;
+  }
+  if (!dialog.open || !dialog.querySelector("#community-loading")) return;
+  if (error) {
+    console.error("Could not load the Community Shelf.", error);
+    dialog.querySelector("#community-loading").textContent = "Couldn't load shared pages. Check your connection and Supabase setup.";
+    return;
+  }
+  dialog.innerHTML = `<div class="dialog-head"><h2>Community Shelf</h2><button class="button quiet small" data-close-community aria-label="Close dialog">✕</button></div><p class="muted">Read-only pages shared by members. Only share notes you have permission to share.</p>${data.length ? data.map(page => `<article class="card pad"><h3>${escapeHtml(page.title)}</h3><div class="community-page">${escapeHtml(page.body)}</div>${page.owner_id === activeAuthUser.id ? `<button class="button quiet small" data-remove-shared="${escapeHtml(page.id)}">Remove my shared page</button>` : ""}</article>`).join("") : `<p>No pages have been shared yet.</p>`}`;
+  dialog.querySelector("[data-close-community]").addEventListener("click", () => dialog.close());
+  dialog.querySelectorAll("[data-remove-shared]").forEach(button => button.addEventListener("click", async () => {
+    if (!window.confirm("Remove your shared page from the Community Shelf?")) return;
+    try {
+      const { error: deleteError } = await authClient.from("community_pages").delete().eq("id", button.dataset.removeShared).eq("owner_id", activeAuthUser.id);
+      if (deleteError) throw deleteError;
+      dialog.close();
+      browseCommunityShelf();
+    } catch (deleteError) {
+      console.error("Could not remove the shared page.", deleteError);
+      notify("Couldn't remove the shared page. Try again.");
+    }
+  }));
+}
+
+function addFlashcard() {
+  const dialog = openDialog("Make a practice card", `<form id="flashcard-form"><label class="field">Question<input name="question" maxlength="300" required></label><label class="field">Answer<textarea name="answer" maxlength="1000" required></textarea></label><button class="button">Save card</button></form>`);
+  dialog.querySelector("#flashcard-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const question = String(data.get("question") || "").trim();
+    const answer = String(data.get("answer") || "").trim();
+    if (!question || !answer) { notify("Enter both a question and an answer."); return; }
+    const note = getNote(activeSubjectId);
+    note.cards = [...(note.cards || []), { question, answer }];
+    save(); dialog.close(); render();
+  });
+}
+
+function editMapShape(shapeId = null) {
+  const note = getNote(activeSubjectId);
+  const shape = (note.mapShapes || []).find(item => item.id === shapeId);
+  const dialog = openDialog(shape ? "Edit shape" : "Add a mind-map shape", `<form id="shape-form"><label class="field">Label<input name="text" maxlength="60" required value="${escapeHtml(shape?.text || "")}"></label><label class="field">Shape<select name="kind">${["oval", "box", "diamond", "sticky"].map(kind => `<option ${kind === shape?.kind ? "selected" : ""}>${kind}</option>`).join("")}</select></label><div class="flex">${shape ? `<button type="button" class="button quiet" data-delete-shape>Remove</button>` : ""}<button class="button">Save shape</button></div></form>`);
+  dialog.querySelector("#shape-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const text = String(data.get("text") || "").trim();
+    if (!text) { notify("Give the shape a label."); return; }
+    if (shape) { shape.text = text; shape.kind = data.get("kind"); }
+    else note.mapShapes = [...(note.mapShapes || []), { id: crypto.randomUUID(), text, kind: data.get("kind"), x: 50, y: 50 }];
+    save(); dialog.close(); render();
+  });
+  dialog.querySelector("[data-delete-shape]")?.addEventListener("click", () => {
+    note.mapShapes = note.mapShapes.filter(item => item.id !== shapeId);
+    note.mapLinks = (note.mapLinks || []).filter(item => item.from !== shapeId && item.to !== shapeId);
+    save(); dialog.close(); render();
+  });
+}
+
+function connectMapShapes() {
+  const note = getNote(activeSubjectId);
+  const shapes = note.mapShapes || [];
+  const options = shapes.map(shape => `<option value="${escapeHtml(shape.id)}">${escapeHtml(shape.text)}</option>`).join("");
+  const dialog = openDialog("Connect shapes", `<form id="connect-form"><label class="field">From<select name="from">${options}</select></label><label class="field">To<select name="to">${options}</select></label><button class="button">Add connection</button></form>`);
+  dialog.querySelector("#connect-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const from = String(data.get("from"));
+    const to = String(data.get("to"));
+    if (from === to) { notify("Choose two different shapes."); return; }
+    note.mapLinks = [...(note.mapLinks || []), { from, to }];
+    save(); dialog.close(); render();
+  });
+}
+
+function enableMindMapDrag(element) {
+  element.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    element.setPointerCapture(event.pointerId);
+    const board = element.parentElement;
+    const note = getNote(activeSubjectId);
+    const shape = (note.mapShapes || []).find(item => item.id === element.dataset.mapId);
+    if (!shape) return;
+    const move = moveEvent => {
+      const rect = board.getBoundingClientRect();
+      shape.x = Math.max(5, Math.min(95, ((moveEvent.clientX - rect.left) / rect.width) * 100));
+      shape.y = Math.max(8, Math.min(92, ((moveEvent.clientY - rect.top) / rect.height) * 100));
+      element.style.left = `${shape.x}%`;
+      element.style.top = `${shape.y}%`;
+      const shapes = note.mapShapes;
+      const lines = [...board.querySelectorAll("line")];
+      (note.mapLinks || []).forEach((link, index) => {
+        const from = shapes.find(item => item.id === link.from);
+        const to = shapes.find(item => item.id === link.to);
+        if (from && to && lines[index]) {
+          lines[index].setAttribute("x1", from.x); lines[index].setAttribute("y1", from.y);
+          lines[index].setAttribute("x2", to.x); lines[index].setAttribute("y2", to.y);
+        }
+      });
+    };
+    const finish = () => {
+      element.removeEventListener("pointermove", move);
+      element.removeEventListener("pointerup", finish);
+      element.removeEventListener("pointercancel", finish);
+      save();
+    };
+    element.addEventListener("pointermove", move);
+    element.addEventListener("pointerup", finish);
+    element.addEventListener("pointercancel", finish);
+  });
+}
+
+function renderStudyTools(note) {
+  const cache = note.studyCache || {};
+  const currentText = new DOMParser().parseFromString(note.html || "", "text/html").body.textContent.trim();
+  const simplified = cache.simplify?.text === currentText ? cache.simplify.result : null;
+  const quiz = cache.quiz?.text === currentText ? cache.quiz.result : null;
+  const summaryHtml = simplified ? `<div class="recommend"><strong>Gentle study guide</strong><ul>${simplified.bullets.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul>${simplified.analogy ? `<p>${escapeHtml(simplified.analogy)}</p>` : ""}<small>${escapeHtml(simplified.source)}</small></div>` : "";
+  const quizHtml = quiz ? `<form id="practice-quiz" class="recommend"><h3>Practice quiz</h3>${quiz.questions.map((question, index) => `<fieldset><legend>${index + 1}. ${escapeHtml(question.prompt)}</legend>${question.type === "choice" ? question.options.map(option => `<label class="quiz-option"><input type="radio" name="q${index}" value="${escapeHtml(option)}"> ${escapeHtml(option)}</label>`).join("") : `<label>Answer <input name="q${index}" autocomplete="off"></label>`}<p id="quiz-feedback-${index}" role="status"></p></fieldset>`).join("")}<button class="button secondary small" type="submit">Check answers</button><p><small>${escapeHtml(quiz.source)}</small></p></form>` : "";
+  return summaryHtml + quizHtml;
+}
+
+function localStudyTool(text, action) {
+  const chunks = text.split(/(?<=[.!?])\s+|\n+/).map(item => item.trim()).filter(Boolean);
+  if (action === "simplify") return {
+    bullets: chunks.slice(0, 6).map(item => item.slice(0, 500)),
+    analogy: "Try connecting each idea to something familiar, then explain the connection in your own words.",
+    source: "Local key excerpts, not an AI rewrite; check the original notes."
+  };
+  const words = [...new Set((text.match(/\b[a-zA-Z]{5,}\b/g) || []).map(word => word.toLowerCase()))];
+  if (!words.length) return null;
+  const questions = Array.from({ length: Math.min(5, Math.max(2, chunks.length * 2)) }, (_, index) => {
+    const sentence = chunks[index % chunks.length];
+    const candidates = sentence.match(/\b[a-zA-Z]{5,}\b/g) || [];
+    const answer = candidates[index % Math.max(1, candidates.length)] || words[0];
+    const prompt = sentence.toLowerCase().includes(answer.toLowerCase())
+      ? sentence.replace(new RegExp(`\\b${answer}\\b`, "i"), "_____").slice(0, 500)
+      : `Which word appeared in your notes?`;
+    if (index % 2) return { type: "blank", prompt, answer };
+    const alternatives = words.filter(word => word !== answer.toLowerCase()).slice(0, 2);
+    while (alternatives.length < 2) alternatives.push(alternatives.length ? "A different idea" : "Not mentioned");
+    const options = [answer, ...alternatives];
+    options.push(options.shift());
+    return { type: "choice", prompt, answer, options };
+  });
+  return { questions, source: "Local practice prompts; check for context and accuracy." };
+}
+
+async function makeStudyTool(action) {
+  saveBookNotes();
+  const subjectId = activeSubjectId;
+  const page = activePage;
+  const userId = activeAuthUser.id;
+  const note = getNote(subjectId, page);
+  const text = new DOMParser().parseFromString(note.html || "", "text/html").body.textContent.trim();
+  if (!text) { notify("Add some class notes first."); return; }
+  if (note.studyCache?.[action]?.text === text) { render(); notify("Using your saved study material."); return; }
+  let guide = localStudyTool(text, action);
+  if (!guide) { notify("Add a few longer words to your notes to make a quiz."); return; }
+  if (!isGuest && navigator.onLine && text.length <= 12000 && window.confirm("Use the optional AI study tool? This sends your class notes to Google Gemini. Don't send private or sensitive information. Cancel to use the on-device tool instead.")) {
+    try {
+      const { data: sessionData, error } = await authClient.auth.getSession();
+      if (error || !sessionData.session) throw error || new Error("Please sign in again.");
+      const response = await fetch("/api/study", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessionData.session.access_token}` },
+        body: JSON.stringify({ text, action })
+      });
+      if (!response.ok) throw new Error("The AI guide is unavailable.");
+      const result = await response.json();
+      if (action === "simplify" && (!Array.isArray(result.bullets) || typeof result.analogy !== "string")) throw new Error("Invalid AI summary.");
+      if (action === "quiz" && (!Array.isArray(result.questions) || result.questions.some(q => !q || typeof q.prompt !== "string" || typeof q.answer !== "string" || !["choice", "blank"].includes(q.type) || (q.type === "choice" && !Array.isArray(q.options))))) throw new Error("Invalid AI quiz.");
+      guide = result;
+    } catch (error) {
+      console.error("Could not generate an AI study guide.", error);
+      notify("AI unavailable; using the on-device study tool instead.");
+    }
+  }
+  if (!activeAuthUser || activeAuthUser.id !== userId) return;
+  const target = getNote(subjectId, page);
+  const currentText = new DOMParser().parseFromString(target.html || "", "text/html").body.textContent.trim();
+  if (currentText !== text) { notify("Your notes changed; please generate again."); return; }
+  target.studyCache = { ...target.studyCache, [action]: { text, result: guide } };
+  save();
+  if (activeSubjectId === subjectId && activePage === page) render();
+  notify("Your study material is ready. Check it against your notes.");
+}
+
 function renderCommunity() {
-  const blocked = state.room.noChat;
+  const savedRoom = { name: "My focus nook", ...state.room };
+  const hasSubjects = state.subjects.length > 0;
   return `<div class="grid">
     <section class="stack">
-      <section class="card welcome"><h2>Study together, at your own pace</h2><p>Join a cozy room, work alongside friends, and share helpful notes in your books.</p><button class="button" data-action="create-room">＋ Create a room</button></section>
-      <section class="card pad"><div class="section-head"><h2>${escapeHtml(state.room.name)}</h2><span class="chip">● Study room</span></div><p class="muted">A quiet shared study space. Room members can collaborate on permitted book notes.</p>
-        <div class="room-card"><div class="flex"><div><strong>Quiet focus session</strong><div class="muted">3 students · AP Biology</div></div><button class="button small" data-action="join-room">${state.room.joined ? "Leave room" : "Join room"} →</button></div>
-          <div class="setting-row"><div><strong>No chat box</strong><small>Chat can be disabled by the room host.</small></div><span class="chip">${blocked ? "On" : "Off"}</span></div>
-          ${blocked ? `<div class="recommend">This room has chat turned off. Shared annotations remain available.</div>` : `<div class="chat-box"><div id="chat-messages"><p class="muted">Ava: Working on cell transport today!</p></div><form id="chat-form" class="flex"><input name="message" aria-label="Chat message" placeholder="Say hello to your study room" required maxlength="250"><button class="button small">Send</button></form></div>`}
-        </div>
+      <section class="card welcome"><h2>Your personal study room</h2><p>Set up a quiet space for yourself and start a real timed session. Check the sync status above for account backup.</p></section>
+      <section class="card pad">
+        <div class="section-head"><div><h2>${escapeHtml(savedRoom.name)}</h2><p class="muted">A private focus space for your next study session.</p></div><span class="chip">Just you</span></div>
+        <form id="focus-room-form">
+          <label class="field">Room name<input name="room-name" maxlength="60" required value="${escapeHtml(savedRoom.name)}"></label>
+          <label class="field">Subject for this session<select name="focus-subject" ${hasSubjects ? "required" : "disabled"}>${hasSubjects ? state.subjects.map(subject => `<option value="${escapeHtml(subject.id)}" ${savedRoom.focusSubjectId === subject.id ? "selected" : ""}>${escapeHtml(subject.name)}</option>`).join("") : `<option>Add a subject book first</option>`}</select></label>
+          <div class="flex"><button class="button secondary" type="submit" ${hasSubjects ? "" : "disabled"}>Save room</button><button class="button" type="button" data-action="start-room-session" ${hasSubjects ? "" : "disabled"}>Start a study session →</button></div>
+        </form>
+        ${hasSubjects ? "" : `<p class="recommend">Add a subject book to start a timed session here. Your session will then appear on your checkout card.</p><button class="button quiet small" data-action="add-subject">＋ Add a subject</button>`}
       </section>
-      <section class="card pad"><div class="section-head"><h2>Shared book notes</h2><span class="chip">AP Biology · Chapter 4</span></div><div class="note"><span class="chip">Highlighted</span><span class="chip">Margin note</span><p>“The cell membrane regulates what enters and leaves the cell.”</p><p>Compare diffusion with active transport—does it need energy?</p><small class="muted">Ava · shared with room</small></div><button class="button quiet small" data-action="share-annotation">＋ Add an annotation</button></section>
     </section>
     <section class="stack">
-      <section class="card pad"><div class="section-head"><h2>Room controls</h2><span class="muted">Host settings</span></div><label class="setting-row"><span><strong>No chat box</strong><small>Shared notes still work when chat is off.</small></span><input type="checkbox" data-room-no-chat ${blocked ? "checked" : ""}></label><div class="setting-row"><span><strong>Book sharing</strong><small>Only share books you choose.</small></span><span class="chip">Private by default</span></div></section>
-      <section class="card pad"><div class="section-head"><h2>Friends</h2><button class="button secondary small" data-action="add-friend">＋ Add friend</button></div>
-        <label class="setting-row"><span><strong>Share my study progress</strong><small>Friends only see progress if you turn this on.</small></span><input type="checkbox" data-share-progress ${state.shareProgress ? "checked" : ""}></label>
-        ${state.friendRequests.map((friend,index) => `<div class="friend-row"><span class="avatar">🌷</span><div style="flex:1"><strong>${escapeHtml(friend)}</strong><small class="muted">Wants to connect</small></div><button class="button small" data-action="accept-friend" data-index="${index}">Accept</button></div>`).join("")}
-        <div class="friend-row"><span class="avatar">🍃</span><div><strong>Ava</strong><small class="muted">${state.shareProgress ? "Studying biology · progress shared" : "Progress hidden until you choose to share"}</small></div></div>
-        <div class="friend-row"><span class="avatar">☕</span><div><strong>Noah</strong><small class="muted">Taking a short break</small></div></div>
-      </section>
-      <section class="card pad"><h3>Send an encouragement stamp</h3><div class="chips" style="margin:12px 0">${["Stay hydrated!","You can do this!","You're doing great!","Take a quick break!",...state.customStamps].map(stamp => `<button class="chip" data-stamp="${escapeHtml(stamp)}">${escapeHtml(stamp)}</button>`).join("")}</div><button class="button quiet small" data-action="custom-stamp">＋ Create a custom stamp</button><p class="muted">Custom messages are filtered. You can also report or block unwanted messages.</p></section>
+      <section class="card pad"><h2>Study with others</h2><p class="muted">Live rooms, chat, shared annotations, and friend connections aren't available yet. No classmates or room activity will appear until those features are connected to a real service.</p></section>
+      <section class="card pad"><h2>Your recent sessions</h2>${recentSessions(4).length
+        ? recentSessions(4).map(session => `<div class="setting-row"><div><strong>${escapeHtml(session.subjectName || subjectById(session.subjectId)?.name || "Study session")}</strong><small class="muted">${escapeHtml(session.date || "")} · ${escapeHtml(session.durationText || `${session.duration || 0} min`)}</small></div></div>`).join("")
+        : `<p class="muted">Your completed study sessions will appear here.</p>`}<button class="button quiet small" data-action="checkout-history">View checkout history ↗</button></section>
     </section>
   </div>`;
 }
@@ -329,10 +748,322 @@ function renderCommunity() {
 function renderResources() {
   return `<section class="card pad"><div class="section-head"><div><h2>Study resources</h2><p class="muted">Official exam guides and a few places to begin.</p></div><select id="resource-filter"><option>All exams</option><option>ACT</option><option>SAT</option><option>AP Exams</option><option>General</option></select></div>
   <div class="resource-grid">${RESOURCES.map(resource => `<article class="resource" data-exam="${resource.exam}"><span class="chip">${resource.exam}</span><h3 style="margin:10px 0">${resource.title}</h3><p class="muted">${resource.detail}</p><a href="${resource.url}" target="_blank" rel="noopener noreferrer">Open resource ↗</a></article>`).join("")}</div></section>
-  <section class="card pad" style="margin-top:18px"><h3>Classroom platforms</h3><p class="muted">Connectors for Google Classroom, Schoology, and other class platforms need a secure server-side integration and school permission. This starter shows where those connections will live.</p><button class="button secondary small" data-action="classroom-links">Manage classroom links</button></section>`;
+  <section class="card pad" style="margin-top:18px"><h3>Calendar reminders</h3><p class="muted">Import events from an .ics file into your desk-bell postcards. No school account connection is needed.</p><button class="button secondary small" data-action="import-calendar">Import .ics calendar</button></section>`;
 }
 
-function getUnreadCount() { return Math.min(9, state.assignments.length + state.friendRequests.length); }
+function renderSettings() {
+  if (isGuest) return `<section class="card pad"><h2>Guest preview</h2><p>Your guest library stays in this browser and does not sync. Sign in to manage account settings.</p></section>`;
+  let pendingProfile = null;
+  try { pendingProfile = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:pending-profile:${activeAuthUser.id}`) || "null"); }
+  catch (error) { console.error("Could not read the saved profile draft.", error); }
+  const formProfile = pendingProfile?.draft || currentProfile;
+  return `<div class="settings-grid">
+    ${syncBlocked ? `<section class="card pad"><h2>Library sync needs attention</h2><p class="muted">Your local library is preserved. Compare the account copy before choosing how to continue.</p><button class="button secondary" data-action="resolve-sync">Review sync options</button></section>` : ""}
+    <section class="card pad">
+      <h2>Profile</h2>
+      <p class="muted">Update the name and username shown around your library. ${pendingProfile ? "A profile draft is saved on this device and still needs syncing. Review it before saving." : ""}</p>
+      <form id="profile-form">
+        <label class="field">Display name<input name="display-name" value="${escapeHtml(formProfile?.display_name || "")}" autocomplete="name" minlength="2" maxlength="40" required></label>
+        <label class="field">Username<input name="username" value="${escapeHtml(formProfile?.username || "")}" autocomplete="username" minlength="3" maxlength="24" pattern="[A-Za-z0-9_]{3,24}" required><small class="muted">3–24 letters, numbers, or underscores. Usernames must be unique.</small></label>
+        <button class="button" type="submit">Save profile</button>
+        <p id="profile-message" class="form-message" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+    <section class="stack">
+      <section class="card pad">
+        <h2>Email address</h2>
+        <p class="muted">Current email: ${escapeHtml(activeAuthUser?.email || "Not available")}</p>
+        <form id="email-form">
+          <label class="field">New email<input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+          <button class="button secondary" type="submit">Update email</button>
+          <p id="email-message" class="form-message" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+      <section class="card pad">
+        <h2>Password</h2>
+        <p class="muted">Choose a new password with at least 8 characters.</p>
+        <form id="password-form">
+          <label class="field">New password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+          <button class="button secondary" type="submit">Change password</button>
+          <p id="password-message" class="form-message" role="status" aria-live="polite"></p>
+        </form>
+      </section>
+    </section>
+  </div>`;
+}
+
+async function openSyncOptions() {
+  const dialog = openDialog("Review library sync", `<p id="sync-loading">Loading your account copy…</p>`);
+  let data;
+  let error;
+  try {
+    ({ data, error } = await authClient.from("library_states").select("data, revision").eq("user_id", activeAuthUser.id).maybeSingle());
+  } catch (requestError) {
+    error = requestError;
+  }
+  if (!dialog.open || !dialog.querySelector("#sync-loading")) return;
+  if (error) {
+    console.error("Could not check the account library.", error);
+    dialog.querySelector("#sync-loading").textContent = "Couldn't load the account copy. Check your connection and Supabase setup, then try again.";
+    return;
+  }
+  const cloudCount = Array.isArray(data?.data?.subjects) ? data.data.subjects.length : 0;
+  dialog.innerHTML = `<div class="dialog-head"><h2>Review library sync</h2><button class="button quiet small" data-close-sync>✕</button></div><p>This device: ${state.subjects.length} subject books. Account: ${cloudCount} subject books.</p><p>Download a backup first. Choosing a copy replaces the other copy; this cannot be automatically undone.</p><div class="chips"><button class="button secondary" data-sync-download>Download local backup</button><button class="button secondary" data-sync-local>Keep this device</button>${data ? `<button class="button secondary" data-sync-cloud>Use account copy</button>` : ""}</div>`;
+  dialog.querySelector("[data-close-sync]").addEventListener("click", () => dialog.close());
+  dialog.querySelector("[data-sync-download]").addEventListener("click", () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url; link.download = "marginalia-library-backup.json"; link.click();
+    URL.revokeObjectURL(url);
+  });
+  dialog.querySelector("[data-sync-local]").addEventListener("click", () => {
+    if (!window.confirm("Replace your account library with the copy on this device?")) return;
+    syncRevision = data?.revision ?? null;
+    syncBlocked = false;
+    save(); dialog.close(); render();
+  });
+  dialog.querySelector("[data-sync-cloud]")?.addEventListener("click", () => {
+    if (!window.confirm("Replace this device's library with your account copy? Download a backup first.")) return;
+    state = { ...emptyState(), ...data.data, user: currentProfile.display_name };
+    syncRevision = data.revision;
+    syncBlocked = false;
+    localStorage.setItem(`${STORAGE_KEY}:${activeAuthUser.id}`, JSON.stringify(state));
+    localStorage.setItem(`${STORAGE_KEY}:sync:${activeAuthUser.id}`, JSON.stringify({ revision: syncRevision, dirty: false }));
+    setSyncStatus("Library synced to your account.");
+    applyTheme(); dialog.close(); render();
+  });
+}
+
+function renderAbout() {
+  return `<section class="card pad science-page">
+    <h2>Why Marginalia?</h2>
+    <p>Marginalia is a quieter place to learn: a library that makes room for rest, realistic goals, and progress without streaks. No productivity tool can guarantee a particular outcome; use what helps you and take breaks when needed.</p>
+    <h3>Testing effect</h3><p>Practicing retrieval can strengthen later recall more than rereading alone. <a href="https://doi.org/10.1111/j.1467-9280.2006.01693.x" target="_blank" rel="noopener noreferrer">Roediger &amp; Karpicke (2006) ↗</a></p>
+    <h3>Spacing effect</h3><p>Returning to material over time can support durable learning. <a href="https://doi.org/10.1111/j.1467-9280.2006.01693.x" target="_blank" rel="noopener noreferrer">Roediger &amp; Karpicke (2006) ↗</a> · <a href="https://doi.org/10.1037/0033-2909.132.3.354" target="_blank" rel="noopener noreferrer">Cepeda et al. (2006) ↗</a></p>
+    <h3>Self-explanation</h3><p>Explaining an idea in your own words can help connect it to what you already know. <a href="https://doi.org/10.1207/s15516709cog1302_1" target="_blank" rel="noopener noreferrer">Chi et al. (1989) ↗</a></p>
+    <h3>Interleaving</h3><p>Mixing related problem types can help you practice choosing an approach. <a href="https://doi.org/10.1007/s11251-007-9015-8" target="_blank" rel="noopener noreferrer">Rohrer &amp; Taylor (2007) ↗</a></p>
+    <h3>Cognitive load</h3><p>Working memory is limited; breaking tasks into manageable pieces can reduce unnecessary demands. <a href="https://doi.org/10.1207/s15516709cog1202_4" target="_blank" rel="noopener noreferrer">Sweller (1988) ↗</a></p>
+  </section>`;
+}
+
+function openReaderSurvey() {
+  const dialog = openDialog("Your reader survey", `<p>Three optional questions help your librarian suggest a starting point. GPA, energy, and stress are used only for this suggestion and aren't saved.</p>
+    <form id="reader-survey">
+      <label class="field">1. Current classes <small class="muted">Separate class names with commas.</small><input name="classes" maxlength="400" placeholder="Biology, English, Algebra"></label>
+      <label class="field">2. Optional GPA <input name="gpa" type="number" min="0" max="5" step="0.01"></label>
+      <label class="field">Energy or stress today <select name="energy"><option value="">Prefer not to say</option><option value="low">Low energy / feeling stressed</option><option value="steady">Feeling steady</option><option value="high">Lots of energy</option></select></label>
+      <label class="field">3. Current study habits <select name="habits"><option value="">Choose if you'd like</option><option value="reread">I mostly reread and highlight</option><option value="recall">I practice recalling without notes</option><option value="practice">I solve practice problems</option><option value="mixed">I use a mix of methods</option></select></label>
+      <label class="field">Free college pennant (optional): school name<input name="school" maxlength="50"></label>
+      <div class="chips"><label>Felt <input type="color" name="pennant-background" value="#79564b"></label><label>Lettering <input type="color" name="pennant-ink" value="#f5e7d0"></label></div>
+      <div class="flex"><button type="button" class="button quiet" data-survey-skip>Skip survey</button><button class="button" type="submit">See my study prescription</button></div>
+    </form>`);
+  const finish = () => {
+    state.onboardingComplete = true;
+    save();
+    dialog.close();
+    openWelcomeTour();
+  };
+  dialog.querySelector("[data-survey-skip]").addEventListener("click", finish);
+  dialog.querySelector("#reader-survey").addEventListener("submit", event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const school = String(data.get("school") || "").trim();
+    if (school) state.pennants.push({ name: school, background: safeColor(data.get("pennant-background"), "#79564b"), ink: safeColor(data.get("pennant-ink"), "#f5e7d0") });
+    const names = String(data.get("classes") || "").split(",").map(name => name.trim()).filter(Boolean).slice(0, 30);
+    names.forEach(name => {
+      if (!state.subjects.some(subject => subject.name.toLowerCase() === name.toLowerCase())) {
+        state.subjects.push({ id: crypto.randomUUID(), name: name.slice(0, 50), detail: "", cover: "sage", decor: "book" });
+      }
+    });
+    const energy = data.get("energy");
+    const habit = data.get("habits");
+    const suggestion = habit === "reread"
+      ? "After reading a short section, close your notes and try recalling three ideas. Then check what you missed."
+      : habit === "practice"
+      ? "Keep practicing, then mix a few problem types and explain how you chose an approach."
+      : "Try recalling the main ideas without looking, then revisit the tricky parts on another day.";
+    state.prescription = `${energy === "low" ? "Start gently with a short session and take breaks. " : "Choose a comfortable session length. "}${suggestion}`;
+    state.onboardingComplete = true;
+    save();
+    dialog.close();
+    const prescription = openDialog("Your librarian's study prescription", `<p>${escapeHtml(state.prescription)}</p><p class="muted">This is a flexible starting point, not a grade or diagnosis. Change it whenever you like.</p><button class="button" data-tour>Continue to your library guide</button>`);
+    prescription.querySelector("[data-tour]").addEventListener("click", () => { prescription.close(); openWelcomeTour(); });
+  });
+}
+
+function openWelcomeTour() {
+  const cards = [
+    ["Your bookshelf", "Add subject books to keep your notes and study sessions organized."],
+    ["A gentle study session", "Choose a subject and a method. When you finish, your checkout card keeps the memory."],
+    ["Make this space yours", "Use the vision board, gentle sounds, and Comfort Palette. Take breaks whenever you need them."]
+  ];
+  let index = 0;
+  const dialog = openDialog("Library guide", `<div id="tour-card"></div><div class="flex"><button type="button" class="button quiet" data-tour-skip>Skip</button><button type="button" class="button" data-tour-next>Next</button></div>`);
+  const show = () => {
+    dialog.querySelector("#tour-card").innerHTML = `<p class="eyebrow">${index + 1} of ${cards.length}</p><h3>${cards[index][0]}</h3><p>${cards[index][1]}</p>`;
+    dialog.querySelector("[data-tour-next]").textContent = index === cards.length - 1 ? "Finish" : "Next";
+  };
+  dialog.querySelector("[data-tour-skip]").addEventListener("click", () => dialog.close());
+  dialog.querySelector("[data-tour-next]").addEventListener("click", () => { if (++index >= cards.length) dialog.close(); else show(); });
+  show();
+}
+
+function openSuggestionBox() {
+  const dialog = openDialog("Librarian's Suggestion Box", `<p>Your suggestion is private to your library${isGuest ? " on this browser" : " and is saved with your account when sync is working"}. It is not sent to anyone yet.</p><form id="suggestion-form"><label class="field">Your suggestion<textarea name="suggestion" maxlength="2000" rows="5" required></textarea></label><button class="button">Save suggestion</button></form>
+    ${(state.suggestions || []).length ? `<h3>Saved suggestions</h3>${state.suggestions.map(item => `<div class="note">${escapeHtml(item.text)}</div>`).join("")}` : ""}`);
+  dialog.querySelector("#suggestion-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const text = String(new FormData(event.currentTarget).get("suggestion") || "").trim();
+    if (!text) { notify("Write a suggestion first."); return; }
+    state.suggestions = [...(state.suggestions || []), { text, date: new Date().toISOString() }];
+    save(); dialog.close(); notify("Suggestion saved privately.");
+  });
+}
+
+function showSettingsMessage(id, message, isError = false) {
+  const element = document.getElementById(id);
+  element.textContent = message;
+  element.classList.toggle("error", isError);
+}
+
+async function saveProfile(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector("button[type='submit']");
+  const formData = new FormData(form);
+  const displayName = String(formData.get("display-name") || "").trim();
+  const username = String(formData.get("username") || "").trim().toLowerCase();
+  if (displayName.length < 2 || displayName.length > 40) {
+    showSettingsMessage("profile-message", "Your display name must be 2–40 characters.", true);
+    return;
+  }
+  if (!/^[a-z0-9_]{3,24}$/.test(username)) {
+    showSettingsMessage("profile-message", "Choose a username with 3–24 letters, numbers, or underscores.", true);
+    return;
+  }
+  button.disabled = true;
+  showSettingsMessage("profile-message", "Saving profile…");
+  const userId = activeAuthUser.id;
+  const nextProfile = { display_name: displayName, username };
+  const cachePending = () => {
+    const key = `${STORAGE_KEY}:pending-profile:${userId}`;
+    const previous = JSON.parse(localStorage.getItem(key) || "null");
+    localStorage.setItem(key, JSON.stringify({ base: previous?.base || currentProfile, draft: nextProfile }));
+    currentProfile = nextProfile;
+    state.user = displayName;
+    document.getElementById("user-name").textContent = displayName;
+    document.getElementById("user-avatar").textContent = displayName.charAt(0).toUpperCase() || "🌷";
+    save();
+    showSettingsMessage("profile-message", "Saved on this device. The username is not confirmed until the profile syncs.");
+  };
+  try {
+    if (!navigator.onLine) { cachePending(); return; }
+    const { data, error } = await authClient
+      .from("profiles")
+      .update({ display_name: displayName, username })
+      .eq("id", activeAuthUser.id)
+      .select("username, display_name")
+      .single();
+    if (error) throw error;
+    if (activeAuthUser?.id !== userId || isGuest) return;
+    currentProfile = data;
+    localStorage.removeItem(`${STORAGE_KEY}:pending-profile:${userId}`);
+    localStorage.setItem(`${STORAGE_KEY}:profile:${userId}`, JSON.stringify(data));
+    state.user = data.display_name;
+    document.getElementById("user-name").textContent = data.display_name;
+    document.getElementById("user-avatar").textContent = data.display_name.charAt(0).toUpperCase() || "🌷";
+    save();
+    showSettingsMessage("profile-message", "Profile saved.");
+  } catch (error) {
+    console.error("Could not update the account profile.", error);
+    if ((!navigator.onLine || /failed to fetch|networkerror/i.test(String(error?.message))) && activeAuthUser?.id === userId && !isGuest) {
+      try { cachePending(); } catch (storageError) {
+        console.error("Could not save the profile draft.", storageError);
+        showSettingsMessage("profile-message", "Couldn't save the profile on this device. Please keep this form open and try again.", true);
+      }
+      return;
+    }
+    const message = error?.code === "23505"
+      ? "That username is already taken. Choose another."
+      : error instanceof Error
+      ? error.message
+      : "Could not save your profile.";
+    showSettingsMessage("profile-message", message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function retryPendingProfile() {
+  if (!activeAuthUser || isGuest || !navigator.onLine) return;
+  const userId = activeAuthUser.id;
+  const key = `${STORAGE_KEY}:pending-profile:${userId}`;
+  const pendingText = localStorage.getItem(key);
+  if (!pendingText) return;
+  try {
+    const { base, draft } = JSON.parse(pendingText);
+    const { data, error } = await authClient.from("profiles").update(draft).eq("id", userId)
+      .eq("username", base.username).eq("display_name", base.display_name).select("username, display_name").maybeSingle();
+    if (error) throw error;
+    if (activeAuthUser?.id !== userId || isGuest || localStorage.getItem(key) !== pendingText) return;
+    if (!data) { notify("Profile changed elsewhere. Review your saved draft in Profile & settings."); return; }
+    localStorage.removeItem(key);
+    localStorage.setItem(`${STORAGE_KEY}:profile:${userId}`, JSON.stringify(data));
+    currentProfile = data;
+    state.user = data.display_name;
+    document.getElementById("user-name").textContent = data.display_name;
+    document.getElementById("user-avatar").textContent = data.display_name.charAt(0).toUpperCase() || "🌷";
+    save();
+    if (activeView === "settings") render();
+    notify("Your offline profile changes synced.");
+  } catch (error) {
+    console.error("Could not sync the saved profile draft.", error);
+    notify(error?.code === "23505" ? "That username is taken. Review your saved profile draft." : "Profile changes remain on this device. Review them in Profile & settings.");
+  }
+}
+
+async function updateAccountEmail(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector("button[type='submit']");
+  const email = String(new FormData(form).get("email") || "").trim().toLowerCase();
+  button.disabled = true;
+  showSettingsMessage("email-message", "Requesting email change…");
+  try {
+    const { data, error } = await authClient.auth.updateUser({ email });
+    if (error) throw error;
+    activeAuthUser = data.user;
+    form.reset();
+    showSettingsMessage("email-message", "Check your inbox to confirm the new email address.");
+  } catch (error) {
+    console.error("Could not update the account email.", error);
+    showSettingsMessage("email-message", error instanceof Error ? error.message : "Could not update your email.", true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function updateAccountPassword(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector("button[type='submit']");
+  const password = String(new FormData(form).get("password") || "");
+  button.disabled = true;
+  showSettingsMessage("password-message", "Updating password…");
+  try {
+    const { error } = await authClient.auth.updateUser({ password });
+    if (error) throw error;
+    form.reset();
+    showSettingsMessage("password-message", "Password changed.");
+  } catch (error) {
+    console.error("Could not update the account password.", error);
+    showSettingsMessage("password-message", error instanceof Error ? error.message : "Could not change your password.", true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function getUnreadCount() { return Math.min(9, state.assignments.length); }
 
 function openDialog(title, body, className = "") {
   const dialog = document.getElementById("modal");
@@ -343,28 +1074,33 @@ function openDialog(title, body, className = "") {
   return dialog;
 }
 
-function openCheckin(after = null) {
-  const dialog = openDialog("A little check-in 🌿", `<p>How's your headspace today?</p><div class="chips mood-options" style="margin:15px 0"><button class="chip">🌧️ A little low</button><button class="chip">☁️ Okay</button><button class="chip">🌤️ Pretty good</button><button class="chip">☀️ Great</button></div><div class="flex"><button class="button quiet" data-skip>Skip for now</button><button class="button" data-continue>Continue</button></div>`);
+function openCheckin(after = null, defaultSubjectId = "") {
+  const dialog = openDialog("A little check-in 🌿", `<p>How much capacity do you have today? Every choice counts equally.</p><div class="chips mood-options" style="margin:15px 0"><button class="chip" data-pace="10:5">Low Energy / Overwhelmed · Gentle Warmup</button><button class="chip" data-pace="25:5">Steady · Classic Rhythm</button><button class="chip" data-pace="45:10">Locked In · Deep Dive</button><button class="chip" data-pace="open">Open-Ended · Pressure-Free</button></div><div class="flex"><button class="button quiet" data-skip>Skip for now</button><button class="button" data-continue>Continue</button></div>`);
   dialog.querySelectorAll(".mood-options .chip").forEach(chip => chip.addEventListener("click", () => {
     dialog.querySelectorAll(".mood-options .chip").forEach(option => option.classList.remove("selected"));
     chip.classList.add("selected");
   }));
   const proceed = () => {
+    const suggestedPace = dialog.querySelector("[data-pace].selected")?.dataset.pace || "open";
     dialog.close();
-    if (after === "methods") openMethodPicker("session");
+    if (after === "methods") openMethodPicker("session", defaultSubjectId, suggestedPace);
     if (after === "signup") openMethodPicker("signup");
   };
   dialog.querySelector("[data-skip]").addEventListener("click", proceed);
   dialog.querySelector("[data-continue]").addEventListener("click", proceed);
 }
 
-function openMethodPicker(mode = "signup") {
+function openMethodPicker(mode = "signup", defaultSubjectId = "", suggestedPace = "open") {
   const isSignup = mode === "signup";
   const selected = isSignup ? state.selectedMethods : [];
   const dialog = openDialog(isSignup ? "How do you usually like to study?" : "How would you like to study today?", `
     <p>${isSignup ? "Choose any methods you enjoy. You can change these preferences anytime." : "Choose one method to try, or pick a Pomodoro timer for this session."}</p>
+    <details><summary>Why this works</summary><p class="muted">Retrieval, explanation, spacing, and mixing related topics can help learning. Choose what fits your energy today.</p></details>
     <div class="chips method-choices" style="margin:15px 0">${METHODS.map(method => `<button class="chip ${selected.includes(method) ? "selected" : ""}" data-method="${escapeHtml(method)}">${escapeHtml(method)}</button>`).join("")}</div>
-    ${isSignup ? "" : `<div class="field"><label for="session-subject">Subject</label><select id="session-subject">${state.subjects.map(subject => `<option value="${escapeHtml(subject.id)}">${escapeHtml(subject.name)}</option>`).join("") || `<option value="">Add a subject first</option>`}</select></div><div id="method-recommendation" class="recommend"><strong>✦ What's recommended for the subjects you're taking</strong><span></span></div><label class="setting-row"><span><strong>Pomodoro timer</strong><small>25 minutes focus, then a short break.</small></span><input id="pomodoro-toggle" type="checkbox"></label>`}
+    ${isSignup ? "" : `<div class="field"><label for="session-subject">Subject</label><select id="session-subject">${state.subjects.map(subject => `<option value="${escapeHtml(subject.id)}" ${defaultSubjectId === subject.id ? "selected" : ""}>${escapeHtml(subject.name)}</option>`).join("") || `<option value="">Add a subject first</option>`}</select></div><div id="method-recommendation" class="recommend"><strong>✦ What's recommended for the subjects you're taking</strong><span></span></div>
+      <label class="field">Recommended pace (you can change it)<select id="timer-preset"><option value="open" ${suggestedPace === "open" ? "selected" : ""}>Pressure-Free · Open-ended stopwatch</option><option value="10:5" ${suggestedPace === "10:5" ? "selected" : ""}>Gentle Warmup · 10 min focus / 5 min break</option><option value="25:5" ${suggestedPace === "25:5" ? "selected" : ""}>Classic Rhythm · 25 / 5</option><option value="45:10" ${suggestedPace === "45:10" ? "selected" : ""}>Deep Dive · 45 / 10</option><option value="custom">Custom Pace</option></select></label>
+      <div id="timer-custom" class="hidden"><label class="field">Focus minutes (1–120)<input id="focus-minutes" type="number" min="1" max="120" value="25"></label><label class="field">Break minutes (1–60)<input id="break-minutes" type="number" min="1" max="60" value="5"></label></div>
+      <label class="field">For interleaving: topics to rotate (optional, comma-separated)<input id="rotation-topics" maxlength="300" placeholder="e.g. Fractions, geometry, algebra"></label><label class="field">Rotate every (minutes)<input id="rotation-minutes" type="number" min="1" max="120" value="10"></label><p class="muted">Stop whenever you need to; there is no penalty.</p>`}
     <div class="flex"><button class="button quiet" data-later>${isSignup ? "Maybe later" : "Not sure yet"}</button><button class="button" data-save>${isSignup ? "Save preferences" : "Start studying"}</button></div>`);
   dialog.querySelectorAll("[data-method]").forEach(button => button.addEventListener("click", () => {
     if (isSignup) button.classList.toggle("selected");
@@ -374,6 +1110,9 @@ function openMethodPicker(mode = "signup") {
     }
   }));
   const subjectSelect = dialog.querySelector("#session-subject");
+  dialog.querySelector("#timer-preset")?.addEventListener("change", event => {
+    dialog.querySelector("#timer-custom").classList.toggle("hidden", event.target.value !== "custom");
+  });
   const updateRecommendation = () => {
     if (!subjectSelect) return;
     const name = subjectById(subjectSelect.value)?.name || "";
@@ -402,41 +1141,96 @@ function openMethodPicker(mode = "signup") {
       return;
     }
     const method = dialog.querySelector("[data-method].selected")?.dataset.method || "Independent study";
-    const pomodoro = dialog.querySelector("#pomodoro-toggle").checked;
+    const preset = dialog.querySelector("#timer-preset").value;
+    const focus = preset === "custom" ? Number(dialog.querySelector("#focus-minutes").value) : preset === "open" ? 0 : Number(preset.split(":")[0]);
+    const breakMinutes = preset === "custom" ? Number(dialog.querySelector("#break-minutes").value) : preset === "open" ? 0 : Number(preset.split(":")[1]);
+    const rotationMinutes = Number(dialog.querySelector("#rotation-minutes").value);
+    if ((preset !== "open" && (!Number.isInteger(focus) || focus < 1 || focus > 120 || !Number.isInteger(breakMinutes) || breakMinutes < 1 || breakMinutes > 60)) || !Number.isInteger(rotationMinutes) || rotationMinutes < 1 || rotationMinutes > 120) {
+      notify("Choose valid focus, break, and rotation times.");
+      return;
+    }
+    const topics = String(dialog.querySelector("#rotation-topics").value).split(",").map(topic => topic.trim()).filter(Boolean);
     dialog.close();
-    startSession(subjectId, method, pomodoro);
+    startSession(subjectId, method, { focus, breakMinutes, topics, rotationMinutes });
   });
 }
 
-function startSession(subjectId, method, pomodoro) {
+function startSession(subjectId, method, timer) {
   startedAt = Date.now();
-  let seconds = 0;
-  const dialog = openDialog("Your study session", `<p><strong>${escapeHtml(subjectById(subjectId)?.name || "Study session")}</strong> · ${escapeHtml(method)}</p><div id="session-clock" style="margin:22px 0;text-align:center;font:36px Georgia,serif">00:00</div>${pomodoro ? `<p class="recommend">Pomodoro focus: 25 minutes. Take a quick break when the timer ends.</p>` : ""}<div class="field"><label for="session-reflection">A note for future you (optional)</label><textarea id="session-reflection" rows="3" placeholder="After today's session, I need to review..."></textarea></div><div class="flex"><button class="button secondary" data-end-session>Finish &amp; stamp</button><button class="button quiet" data-cancel-session>Cancel session</button></div>`);
-  sessionTimer = setInterval(() => {
-    seconds++;
+  let lastPhase = "focus";
+  let lastStretchCycle = -1;
+  const dialog = openDialog("Your study session", `<p><strong>${escapeHtml(subjectById(subjectId)?.name || "Study session")}</strong> · ${escapeHtml(method)}</p><div id="session-clock" style="margin:22px 0;text-align:center;font:36px Georgia,serif">00:00</div>${timer.focus ? `<p id="timer-phase" class="recommend">Focus for up to ${timer.focus} minutes, then rest for ${timer.breakMinutes} minutes. You can finish early.</p><p id="break-excerpt" class="note hidden"></p>` : ""}${timer.topics.length ? `<p id="rotation-topic" class="recommend"></p>` : ""}<div class="field"><label for="session-reflection">A note for future you (optional)</label><textarea id="session-reflection" rows="3" placeholder="After today's session, I need to review..."></textarea></div><div class="flex"><button class="button secondary" data-end-session>Wrap Up &amp; Save Progress</button><button class="button quiet" data-cancel-session>Cancel session</button></div>`);
+  const updateClock = () => {
+    const seconds = Math.floor((Date.now() - startedAt) / 1000);
     const clock = dialog.querySelector("#session-clock");
-    if (clock) clock.textContent = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-    if (pomodoro && seconds === 25 * 60) notify("Pomodoro focus complete—take a short break!");
+    let displaySeconds = seconds;
+    if (timer.focus) {
+      const focusSeconds = timer.focus * 60;
+      const cycleSeconds = (timer.focus + timer.breakMinutes) * 60;
+      const inCycle = seconds % cycleSeconds;
+      const phase = inCycle < focusSeconds ? "focus" : "break";
+      const cycle = Math.floor(seconds / cycleSeconds);
+      if (timer.focus > 60 && phase === "focus" && inCycle >= focusSeconds / 2 && cycle !== lastStretchCycle) {
+        lastStretchCycle = cycle;
+        notify("Halfway through this focus period. A gentle stretch may feel good.");
+      }
+      displaySeconds = phase === "focus" ? focusSeconds - inCycle : cycleSeconds - inCycle;
+      dialog.querySelector("#timer-phase").textContent = phase === "focus" ? "Focus time. You can finish whenever you like." : "Break time. You can finish whenever you like.";
+      document.getElementById("excerpt-card").classList.toggle("break-highlight", phase === "break");
+      const passage = dialog.querySelector("#break-excerpt");
+      passage.classList.toggle("hidden", phase !== "break");
+      passage.textContent = phase === "break" ? currentExcerpt() : "";
+      if (phase !== lastPhase) {
+        notify(phase === "break" ? "Focus complete—take a gentle break." : "Your break has ended; continue only if it feels right.");
+        lastPhase = phase;
+      }
+    }
+    if (clock) clock.textContent = `${String(Math.floor(displaySeconds / 60)).padStart(2, "0")}:${String(displaySeconds % 60).padStart(2, "0")}`;
+    if (timer.topics.length) dialog.querySelector("#rotation-topic").textContent = `Topic: ${timer.topics[Math.floor(seconds / (timer.rotationMinutes * 60)) % timer.topics.length]}`;
+  };
+  updateClock();
+  sessionTimer = setInterval(() => {
+    updateClock();
   }, 1000);
-  dialog.querySelector("[data-cancel-session]").addEventListener("click", () => {
+  const cleanupSession = () => {
+    if (dialog.open) return;
+    document.getElementById("excerpt-card").classList.remove("break-highlight");
     clearInterval(sessionTimer);
     sessionTimer = null;
     startedAt = null;
+    dialog.removeEventListener("close", cleanupSession);
+  };
+  dialog.addEventListener("close", cleanupSession);
+  dialog.querySelector("[data-cancel-session]").addEventListener("click", () => {
+    document.getElementById("excerpt-card").classList.remove("break-highlight");
+    clearInterval(sessionTimer);
+    sessionTimer = null;
+    startedAt = null;
+    dialog.removeEventListener("close", cleanupSession);
     dialog.close();
   });
   dialog.querySelector("[data-end-session]").addEventListener("click", () => {
-    const duration = Math.max(1, Math.round((Date.now() - startedAt) / 60000));
+    document.getElementById("excerpt-card").classList.remove("break-highlight");
+    const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    const cycleSeconds = (timer.focus + timer.breakMinutes) * 60;
+    const focusSeconds = timer.focus
+      ? Math.floor(elapsedSeconds / cycleSeconds) * timer.focus * 60 + Math.min(elapsedSeconds % cycleSeconds, timer.focus * 60)
+      : elapsedSeconds;
+    const duration = Math.max(1, Math.round(focusSeconds / 60));
     const reflection = dialog.querySelector("#session-reflection").value.trim();
     const subject = subjectById(subjectId);
     state.sessions.push({ subjectId, subjectName: subject?.name || "Study session", method, duration, durationText: `${duration} min`, date: new Date().toLocaleDateString(), reflection });
+    if (state.sessions.length % 10 === 0) state.pendingRewards = (state.pendingRewards || 0) + 1;
     if (reflection) state.reflections.push({ subject: subject?.name || "Study session", text: reflection, date: new Date().toLocaleDateString() });
     save();
     clearInterval(sessionTimer);
     sessionTimer = null;
     startedAt = null;
+    dialog.removeEventListener("close", cleanupSession);
     dialog.close();
     render();
     notify("Study session stamped on your checkout card!");
+    if (state.pendingRewards) openRewardPicker();
   });
 }
 
@@ -444,6 +1238,8 @@ function openSubjectForm(existing = null) {
   const dialog = openDialog(existing ? "Edit subject book" : "Add a subject book", `<form id="subject-form">
     <div class="field"><label for="subject-name">Subject</label><input id="subject-name" name="name" required maxlength="50" value="${escapeHtml(existing?.name || "")}" placeholder="e.g. AP Biology"></div>
     <div class="field"><label for="subject-detail">Shelf label</label><input id="subject-detail" name="detail" maxlength="60" value="${escapeHtml(existing?.detail || "")}" placeholder="e.g. Life & cells"></div>
+    <label class="field">Bookshelf<select name="shelf">${[...SHELVES, ...(state.customShelves || [])].map(shelf => `<option ${shelf === (existing?.shelf || "Electives") ? "selected" : ""}>${escapeHtml(shelf)}</option>`).join("")}</select></label>
+    ${existing?.archivedYear ? `<label class="field"><span><input type="checkbox" name="restore"> Restore from ${escapeHtml(existing.archivedYear)} archive</span></label>` : ""}
     <div class="field"><label for="subject-cover">Book cover</label><select id="subject-cover" name="cover"><option value="sage" ${existing?.cover === "sage" ? "selected" : ""}>Sage</option><option value="rose" ${existing?.cover === "rose" ? "selected" : ""}>Rose</option><option value="blue" ${existing?.cover === "blue" ? "selected" : ""}>Blue</option><option value="gold" ${existing?.cover === "gold" ? "selected" : ""}>Honey</option><option value="plum" ${existing?.cover === "plum" ? "selected" : ""}>Plum</option></select></div>
     <div class="field"><label for="subject-decor">Spine decoration</label><select id="subject-decor" name="decor"><option value="flower" ${existing?.decor === "flower" ? "selected" : ""}>✿ Flower</option><option value="leaf" ${existing?.decor === "leaf" ? "selected" : ""}>❧ Leaf</option><option value="star" ${existing?.decor === "star" ? "selected" : ""}>✦ Star</option><option value="book" ${existing?.decor === "book" ? "selected" : ""}>✧ Classic</option></select></div>
     <div class="flex"><button type="button" class="button quiet" data-close-dialog>Cancel</button><button class="button">${existing ? "Save book" : "Add to shelf"}</button></div>
@@ -455,12 +1251,69 @@ function openSubjectForm(existing = null) {
     const detail = data.get("detail").trim();
     const cover = data.get("cover");
     const decor = data.get("decor");
-    if (existing) Object.assign(existing, { name, detail, cover, decor });
-    else state.subjects.push({ id: crypto.randomUUID(), name, detail, cover, decor });
+    const shelf = data.get("shelf");
+    if (existing) {
+      Object.assign(existing, { name, detail, cover, decor, shelf });
+      if (data.has("restore")) delete existing.archivedYear;
+    } else state.subjects.push({ id: crypto.randomUUID(), name, detail, cover, decor, shelf });
     save();
     dialog.close();
     render();
   });
+}
+
+function openShelfForm() {
+  const dialog = openDialog("Add a bookshelf", `<form id="shelf-form"><label class="field">Shelf name<input name="name" maxlength="50" required></label><button class="button">Add shelf</button></form>`);
+  dialog.querySelector("#shelf-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const name = String(new FormData(event.currentTarget).get("name") || "").trim();
+    if (!name || [...SHELVES, ...(state.customShelves || [])].some(shelf => shelf.toLowerCase() === name.toLowerCase())) {
+      notify("Choose a new shelf name.");
+      return;
+    }
+    state.customShelves = [...(state.customShelves || []), name];
+    save(); dialog.close(); render();
+  });
+}
+
+function openPennantForm() {
+  const dialog = openDialog("Pin a college pennant", `<form id="pennant-form">
+    <label class="field">School name<input name="name" maxlength="50" required></label>
+    <label class="field">Felt color<input type="color" name="background" value="#79564b"></label>
+    <label class="field">Text color<input type="color" name="ink" value="#f5e7d0"></label>
+    <button class="button">Pin pennant</button></form>`);
+  dialog.querySelector("#pennant-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const name = String(data.get("name") || "").trim();
+    if (!name) { notify("Enter a school name."); return; }
+    state.pennants = [...(state.pennants || []), { name, background: safeColor(data.get("background"), "#79564b"), ink: safeColor(data.get("ink"), "#f5e7d0") }];
+    save(); dialog.close(); render();
+  });
+}
+
+function openArchiveForm() {
+  const dialog = openDialog("Archive a year", `<p>Move your current books to the archive. Your notes stay intact, and you can restore each book later.</p><form id="archive-form"><label class="field">Year label<input name="year" required maxlength="20" placeholder="e.g. 2026"></label><button class="button">Archive current books</button></form>`);
+  dialog.querySelector("#archive-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const year = String(new FormData(event.currentTarget).get("year") || "").trim();
+    if (!year) { notify("Enter a year label."); return; }
+    if (!window.confirm("Move all current books to the archive? You can restore them later.")) return;
+    state.subjects.filter(subject => !subject.archivedYear).forEach(subject => { subject.archivedYear = year; });
+    save(); dialog.close(); render();
+  });
+}
+
+function openRewardPicker() {
+  const index = (state.rewards || []).length % 4;
+  const dialog = openDialog("A little milestone", `<p>You earned ten more ink stamps. Choose one decoration to keep—your progress never resets.</p>
+    <div class="chips">${[["nook", "Book Nook"], ["ends", "Bookends"], ["trinket", "Desk Trinket"]].map(([type, label]) => `<button class="button secondary" data-reward="${escapeHtml(REWARDS[type][index][0])}">${REWARDS[type][index][1]} ${label}: ${escapeHtml(REWARDS[type][index][0])}</button>`).join("")}</div>`);
+  dialog.querySelectorAll("[data-reward]").forEach(button => button.addEventListener("click", () => {
+    state.rewards = [...(state.rewards || []), button.dataset.reward];
+    state.pendingRewards = Math.max(0, (state.pendingRewards || 1) - 1);
+    save(); dialog.close(); render();
+    if (state.pendingRewards) openRewardPicker();
+  }));
 }
 
 async function prepareImage(file) {
@@ -504,22 +1357,12 @@ function uploadImage(onLoad, accept = "image/*") {
   input.click();
 }
 
-function safeStamp(value) {
-  const blocked = /\b(?:fuck|shit|bitch|asshole|bastard|dick|cunt|wtf)\b/i;
-  return value.trim().length <= 60 && !blocked.test(value);
-}
-
 function renderPostcardDialog() {
   const cards = [
     ...state.assignments.map(task => ({
       message: task.title,
       details: [`${task.subject} · ${task.due}`, task.detail || "A new class assignment", ""],
       source: task.platform
-    })),
-    ...state.friendRequests.map(friend => ({
-      message: `${friend} sent you a friend request!`,
-      details: [`${friend} · Today`, "Connect to share study progress", ""],
-      source: "Marginalia"
     }))
   ];
   if (!cards.length) cards.push({ message: "Your desk is quiet for now.", details: ["No new reminders", "Your next study session is waiting", ""], source: "Marginalia" });
@@ -529,7 +1372,7 @@ function renderPostcardDialog() {
     <article class="postcard"><div class="postcard-top">POSTCARD <span style="float:right;border:1px dotted;padding:4px;font-size:9px;letter-spacing:1px">STAMP<br>HERE</span></div>
       <div class="postcard-body"><div class="postcard-message" id="postcard-message"></div><div class="postcard-details" id="postcard-details"></div></div>
       <div class="muted" style="margin-top:8px;font:12px Georgia,serif;letter-spacing:2px">FROM: <span id="postcard-source"></span></div></article>
-    <div class="flex" style="margin-top:14px"><div><button class="button quiet" data-platform-settings>Manage classroom links</button><button class="button quiet" data-add-reminder>＋ Add assignment reminder</button></div><button class="button" data-close-dialog>Done</button></div>`);
+    <div class="flex" style="margin-top:14px"><div><button class="button quiet" data-import-calendar>Import .ics calendar</button><button class="button quiet" data-add-reminder>＋ Add assignment reminder</button></div><button class="button" data-close-dialog>Done</button></div>`);
   const show = () => {
     const card = cards[index];
     dialog.querySelector("#postcard-message").textContent = card.message;
@@ -539,7 +1382,7 @@ function renderPostcardDialog() {
   };
   dialog.querySelector("[data-prev]").addEventListener("click", () => { index = (index - 1 + cards.length) % cards.length; show(); });
   dialog.querySelector("[data-next]").addEventListener("click", () => { index = (index + 1) % cards.length; show(); });
-  dialog.querySelector("[data-platform-settings]").addEventListener("click", openClassroomSettings);
+  dialog.querySelector("[data-import-calendar]").addEventListener("click", () => { dialog.close(); openCalendarImport(); });
   dialog.querySelector("[data-add-reminder]").addEventListener("click", openAssignmentForm);
   show();
 }
@@ -549,7 +1392,6 @@ function openAssignmentForm() {
     <div class="field"><label for="assignment-title">Assignment</label><input id="assignment-title" name="title" required maxlength="100" placeholder="Essay due Friday"></div>
     <div class="field"><label for="assignment-subject">Class or subject</label><input id="assignment-subject" name="subject" required maxlength="50" placeholder="English Literature"></div>
     <div class="field"><label for="assignment-due">Due date</label><input id="assignment-due" name="due" type="date" required></div>
-    <div class="field"><label for="assignment-platform">Source</label><select id="assignment-platform" name="platform"><option>Personal reminder</option><option>Google Classroom</option><option>Schoology</option><option>Other platform</option></select></div>
     <div class="flex"><button type="button" class="button quiet" data-close-dialog>Cancel</button><button class="button">Save reminder</button></div></form>`);
   dialog.querySelector("#assignment-form").addEventListener("submit", event => {
     event.preventDefault();
@@ -558,7 +1400,7 @@ function openAssignmentForm() {
       title: data.get("title").trim(),
       subject: data.get("subject").trim(),
       due: new Date(`${data.get("due")}T12:00:00`).toLocaleDateString(),
-      platform: data.get("platform"),
+      platform: "Personal reminder",
       detail: ""
     });
     save();
@@ -567,37 +1409,77 @@ function openAssignmentForm() {
   });
 }
 
-function openClassroomSettings() {
-  const platforms = [
-    ["Google Classroom", "https://developers.google.com/classroom/guides/auth"],
-    ["Schoology", "https://developers.schoology.com/"],
-    ["Other platform", "https://developers.google.com/identity/protocols/oauth2"]
-  ];
-  const rows = platforms.map(([platform, url]) => `<div class="setting-row"><div><strong>${platform}</strong><small class="muted">Integration not configured for this site</small></div><a class="button secondary small" href="${url}" target="_blank" rel="noopener noreferrer">Setup guide ↗</a></div>`).join("");
-  openDialog("Classroom links", `<p>Live assignment syncing isn't enabled yet. It requires a registered OAuth app for each platform and a secure server to protect credentials and handle provider callbacks. This static site cannot safely connect school accounts on its own.</p>${rows}<p class="muted">No account password or access token is requested or stored by Marginalia.</p><div class="flex"><button class="button" data-close-dialog>Done</button></div>`);
-}
-
-function openRoomForm() {
-  const dialog = openDialog("Create a study room", `<form id="room-form"><div class="field"><label for="room-title-input">Room name</label><input id="room-title-input" name="name" required maxlength="60" value="${escapeHtml(state.room.name)}"></div>
-    <label class="setting-row"><span><strong>No chat box</strong><small>Room members can still add shared book annotations.</small></span><input type="checkbox" name="noChat" ${state.room.noChat ? "checked" : ""}></label>
-    <div class="flex"><button type="button" class="button quiet" data-close-dialog>Cancel</button><button class="button">Save room</button></div></form>`);
-  dialog.querySelector("#room-form").addEventListener("submit", event => {
+function openCalendarImport() {
+  const dialog = openDialog("Import calendar reminders", `<p>Choose an exported .ics file. It is read on this device; re-importing updates matching events without removing other reminders.</p><p class="muted">Recurring events are skipped; import individual occurrences instead. Dates are shown in the calendar's original time zone.</p><form id="calendar-form"><label class="field">Calendar file<input name="calendar" type="file" accept=".ics,text/calendar" required></label><button class="button" type="submit">Import reminders</button><p id="calendar-status" role="status" aria-live="polite"></p></form>`);
+  dialog.querySelector("#calendar-form").addEventListener("submit", async event => {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    state.room = { name: data.get("name").trim(), noChat: data.has("noChat"), joined: true };
-    save();
-    dialog.close();
-    render();
+    const form = event.currentTarget;
+    const file = form.elements.calendar.files[0];
+    const status = dialog.querySelector("#calendar-status");
+    const userId = activeAuthUser?.id;
+    const button = form.querySelector("button");
+    if (!file || !/\.ics$/i.test(file.name)) { status.textContent = "Choose an .ics file."; return; }
+    if (file.size > 2 * 1024 * 1024) { status.textContent = "Choose a calendar file smaller than 2 MB."; return; }
+    button.disabled = true;
+    try {
+      const { events, skipped } = window.MarginaliaCalendar.parseCalendar(await file.text());
+      if (!activeAuthUser || activeAuthUser.id !== userId) return;
+      let added = 0, updated = 0;
+      const existing = new Map(state.assignments.filter(item => item.sourceId?.startsWith("ics:")).map(item => [item.sourceId, item]));
+      for (const item of events) {
+        const previous = existing.get(item.sourceId);
+        if (previous) { Object.assign(previous, item); updated++; }
+        else { state.assignments.push(item); existing.set(item.sourceId, item); added++; }
+      }
+      if (events.length) save();
+      document.getElementById("bell-count").textContent = getUnreadCount();
+      document.getElementById("bell-count").classList.toggle("hidden", getUnreadCount() < 1);
+      status.textContent = `Added ${added}, updated ${updated}, skipped ${skipped}. Recurring, cancelled, incomplete or unsupported events are skipped.`;
+    } catch (error) {
+      console.error("Could not import the calendar.", error);
+      status.textContent = error instanceof Error ? error.message : "Couldn't read that calendar.";
+    } finally { button.disabled = false; }
   });
 }
 
 function bindPageEvents() {
   const content = document.getElementById("page-content");
+  content.querySelector("#profile-form")?.addEventListener("submit", saveProfile);
+  content.querySelector("#email-form")?.addEventListener("submit", updateAccountEmail);
+  content.querySelector("#password-form")?.addEventListener("submit", updateAccountPassword);
+  content.querySelector("#focus-room-form")?.addEventListener("submit", event => {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    state.room = {
+      ...state.room,
+      name: String(formData.get("room-name") || "").trim(),
+      focusSubjectId: String(formData.get("focus-subject") || "")
+    };
+    save();
+    render();
+    notify(isGuest ? "Your study room is saved in this browser." : "Your study room was saved. Check the sync status for account backup.");
+  });
   content.querySelectorAll("[data-action]").forEach(button => button.addEventListener("click", () => {
     const action = button.dataset.action;
     if (action === "start-session") openCheckin("methods");
-    if (action === "study-ideas") openMethodPicker("session");
+    if (action === "study-ideas") openCheckin("methods");
+    if (action === "resolve-sync") openSyncOptions();
+    if (action === "share-page") shareCommunityPage();
+    if (action === "browse-community") browseCommunityShelf();
+    if (action === "start-room-session") {
+      const formData = new FormData(content.querySelector("#focus-room-form"));
+      const roomName = String(formData.get("room-name") || "").trim();
+      const subjectId = String(formData.get("focus-subject") || "");
+      state.room = { ...state.room, name: roomName || "My focus nook", focusSubjectId: subjectId };
+      save();
+      openCheckin("methods", subjectId);
+    }
+    if (action === "checkout-history") setView("checkout");
     if (action === "add-subject") openSubjectForm();
+    if (action === "add-shelf") openShelfForm();
+    if (action === "add-pennant") openPennantForm();
+    if (action === "archive-year") openArchiveForm();
+    if (action === "choose-reward") openRewardPicker();
     if (action === "flip-checkout") document.getElementById("checkout-card")?.classList.toggle("flipped");
     if (action === "add-reflection") openReflectionForm();
     if (action === "banner-image") uploadImage(image => { state.bannerImage = image; save(); render(); });
@@ -615,58 +1497,95 @@ function bindPageEvents() {
       state.boardItems.splice(Number(button.dataset.index), 1); save(); render();
     }
     if (action === "back-library") { activeSubjectId = null; render(); }
+    if (action === "page-prev" || action === "page-next" || action === "page-add") {
+      saveBookNotes();
+      const book = state.notes[activeSubjectId];
+      if (action === "page-prev") activePage = Math.max(0, activePage - 1);
+      if (action === "page-next") activePage = Math.min((book.pages || []).length, activePage + 1);
+      if (action === "page-add") {
+        if (!Array.isArray(book.pages)) book.pages = [];
+        book.pages.push({ html: "", paper: "line" });
+        activePage = book.pages.length;
+        save();
+      }
+      render();
+    }
     if (action === "edit-subject") openSubjectForm(subjectById(activeSubjectId));
-    if (action === "save-notes") saveBookNotes();
+    if (action === "save-notes") { saveBookNotes(); notify("Notes saved."); }
+    if (action === "add-flashcard") { saveBookNotes(); addFlashcard(); }
+    if (action === "simplify-notes") makeStudyTool("simplify");
+    if (action === "make-quiz") makeStudyTool("quiz");
+    if (action === "map-add") { saveBookNotes(); editMapShape(); }
+    if (action === "map-connect") { saveBookNotes(); connectMapShapes(); }
+    if (action === "notes-class" || action === "notes-recall") {
+      saveBookNotes(); noteTab = action === "notes-class" ? "class" : "recall"; compareNotes = false; render();
+    }
+    if (action === "notes-compare") { saveBookNotes(); compareNotes = !compareNotes; render(); }
+    if (action === "blur-highlights") { saveBookNotes(); blurHighlights = !blurHighlights; render(); }
     if (action === "highlight") document.execCommand("hiliteColor", false, "#f6df82");
     if (action === "margin-note" || action === "sticky-note") {
       const text = window.prompt(action === "margin-note" ? "Add a margin note:" : "Add a sticky note:");
       if (text?.trim()) document.execCommand("insertHTML", false, `<aside class="${action === "sticky-note" ? "note" : "muted"}">${escapeHtml(text.trim())}</aside>`);
     }
-    if (action === "upload-notes") uploadImage(html => { document.getElementById("book-editor").insertAdjacentHTML("beforeend", `<p>${html}</p>`); }, ".txt,.md,text/plain");
+    if (action === "upload-notes") {
+      saveBookNotes();
+      const subjectId = activeSubjectId;
+      const page = activePage;
+      const userId = activeAuthUser.id;
+      uploadImage(html => {
+        if (!activeAuthUser || activeAuthUser.id !== userId) return;
+        const note = getNote(subjectId, page);
+        note.html = `${note.html || ""}<p>${html}</p>`;
+        save();
+        if (activeSubjectId === subjectId && activePage === page) { noteTab = "class"; render(); }
+      }, ".txt,.md,text/plain");
+    }
     if (action === "record") startRecording();
-    if (action === "create-room") openRoomForm();
-    if (action === "join-room") { state.room.joined = !state.room.joined; save(); render(); }
-    if (action === "add-friend") openFriendForm();
-    if (action === "accept-friend") { state.friendRequests.splice(Number(button.dataset.index), 1); save(); render(); notify("Friend request accepted."); }
-    if (action === "custom-stamp") openCustomStampForm();
-    if (action === "share-annotation") openAnnotationForm();
-    if (action === "classroom-links") openClassroomSettings();
+    if (action === "import-calendar") openCalendarImport();
   }));
 
   content.querySelectorAll("[data-book]").forEach(book => book.addEventListener("click", () => {
-    activeSubjectId = book.dataset.book; render();
+    activeSubjectId = book.dataset.book; activePage = 0; noteTab = "class"; compareNotes = false; blurHighlights = false; render();
+  }));
+  content.querySelector("#book-editor")?.addEventListener("input", saveBookNotes);
+  content.querySelector("#recall-editor")?.addEventListener("input", saveBookNotes);
+  content.querySelector("#practice-quiz")?.addEventListener("submit", event => {
+    event.preventDefault();
+    const note = getNote(activeSubjectId);
+    const cache = note.studyCache?.quiz;
+    const currentText = new DOMParser().parseFromString(note.html || "", "text/html").body.textContent.trim();
+    if (!cache || cache.text !== currentText) { notify("Your notes changed. Make a new quiz first."); return; }
+    const answers = new FormData(event.currentTarget);
+    cache.result.questions.forEach((question, index) => {
+      const answer = String(answers.get(`q${index}`) || "").trim();
+      const feedback = event.currentTarget.querySelector(`#quiz-feedback-${index}`);
+      feedback.textContent = !answer ? "Give it a try when you're ready." : answer.toLocaleLowerCase() === question.answer.trim().toLocaleLowerCase() ? "That's right!" : `Not quite. The suggested answer is: ${question.answer}`;
+    });
+  });
+  content.querySelectorAll("[data-map-id]").forEach(enableMindMapDrag);
+  content.querySelectorAll("[data-map-edit]").forEach(button => button.addEventListener("click", () => { saveBookNotes(); editMapShape(button.dataset.mapEdit); }));
+  content.querySelectorAll("[data-review-days]").forEach(button => button.addEventListener("click", () => {
+    saveBookNotes();
+    const review = new Date();
+    review.setDate(review.getDate() + Number(button.dataset.reviewDays));
+    const note = getNote(activeSubjectId);
+    note.reviewDate = `${review.getFullYear()}-${String(review.getMonth() + 1).padStart(2, "0")}-${String(review.getDate()).padStart(2, "0")}`;
+    save(); render();
+    notify(`Review suggested for ${note.reviewDate}.`);
   }));
   content.querySelectorAll("[data-format]").forEach(button => button.addEventListener("click", () => {
     document.execCommand(button.dataset.format, false);
   }));
   content.querySelector("[data-paper]")?.addEventListener("change", event => {
-    if (!state.notes[activeSubjectId]) state.notes[activeSubjectId] = { html: "", paper: "line" };
-    state.notes[activeSubjectId].paper = event.target.value;
+    getNote(activeSubjectId).paper = event.target.value;
     save();
-    document.getElementById("book-editor").className = `paper ${event.target.value === "grid" ? "grid-paper" : event.target.value === "dot" ? "dot-paper" : ""}`;
+    const editor = document.getElementById("book-editor");
+    if (editor) editor.className = `paper ${event.target.value === "grid" ? "grid-paper" : event.target.value === "dot" ? "dot-paper" : ""} ${blurHighlights ? "blur-highlights" : ""}`;
   });
   content.querySelectorAll("[data-sound]").forEach(button => button.addEventListener("click", () => {
     if (button.dataset.sound === "stop") stopSound();
     else playAmbientSound(button.dataset.sound);
   }));
-  content.querySelector("[data-room-no-chat]")?.addEventListener("change", event => {
-    state.room.noChat = event.target.checked; save(); render();
-  });
-  content.querySelector("[data-share-progress]")?.addEventListener("change", event => {
-    state.shareProgress = event.target.checked; save(); render();
-  });
-  content.querySelector("#chat-form")?.addEventListener("submit", event => {
-    event.preventDefault();
-    const input = event.currentTarget.elements.message;
-    const message = input.value.trim();
-    if (!message) return;
-    if (!safeStamp(message)) { notify("That message may contain inappropriate language. Please rephrase."); return; }
-    const line = document.createElement("p");
-    line.textContent = `${state.user}: ${message}`;
-    content.querySelector("#chat-messages").append(line);
-    input.value = "";
-  });
-  content.querySelectorAll("[data-stamp]").forEach(button => button.addEventListener("click", () => notify(`Encouragement sent: ${button.dataset.stamp}`)));
   content.querySelector("#resource-filter")?.addEventListener("change", event => {
     content.querySelectorAll("[data-exam]").forEach(card => { card.hidden = event.target.value !== "All exams" && card.dataset.exam !== event.target.value; });
   });
@@ -718,39 +1637,14 @@ function openReflectionForm() {
 
 function saveBookNotes() {
   const editor = document.getElementById("book-editor");
-  if (!editor || !activeSubjectId) return;
+  const recallEditor = document.getElementById("recall-editor");
+  if (!activeSubjectId || (!editor && !recallEditor)) return;
   const paper = document.querySelector("[data-paper]")?.value || "line";
-  state.notes[activeSubjectId] = { html: sanitizeNotes(editor.innerHTML), paper };
-  save(); notify("Your notes are saved in this browser.");
-}
-
-function openFriendForm() {
-  const dialog = openDialog("Find a friend", `<form id="friend-form"><div class="field"><label for="friend-name">Name or username</label><input id="friend-name" name="name" required maxlength="40" placeholder="Friend's name"></div><div class="flex"><button type="button" class="button quiet" data-close-dialog>Cancel</button><button class="button">Send request</button></div></form>`);
-  dialog.querySelector("#friend-form").addEventListener("submit", event => {
-    event.preventDefault();
-    const name = new FormData(event.currentTarget).get("name")?.trim();
-    if (name && name !== state.user) notify(`Friend request sent to ${name}. (Demo only)`);
-    dialog.close();
-  });
-}
-
-function openCustomStampForm() {
-  const dialog = openDialog("Make an encouragement stamp", `<form id="stamp-form"><div class="field"><label for="stamp-text">Your kind message</label><input id="stamp-text" name="stamp" required maxlength="60" placeholder="You're doing great!"></div><p class="muted">Custom messages with inappropriate words are blocked.</p><div class="flex"><button type="button" class="button quiet" data-close-dialog>Cancel</button><button class="button">Save stamp</button></div></form>`);
-  dialog.querySelector("#stamp-form").addEventListener("submit", event => {
-    event.preventDefault();
-    const message = new FormData(event.currentTarget).get("stamp").trim();
-    if (!safeStamp(message)) { notify("Please choose a kind message without inappropriate words."); return; }
-    state.customStamps.push(message); save(); dialog.close(); render();
-  });
-}
-
-function openAnnotationForm() {
-  const dialog = openDialog("Add a shared annotation", `<form id="annotation-form"><div class="field"><label for="annotation-kind">Annotation style</label><select id="annotation-kind"><option>Highlight</option><option>Underline</option><option>Strikethrough correction</option><option>Margin note</option><option>Sticky note</option></select></div><div class="field"><label for="annotation-text">Note for the shared book</label><textarea id="annotation-text" rows="3" required></textarea></div><div class="flex"><button type="button" class="button quiet" data-close-dialog>Cancel</button><button class="button">Add note</button></div></form>`);
-  dialog.querySelector("#annotation-form").addEventListener("submit", event => {
-    event.preventDefault();
-    notify("Annotation added to this demo room. Real shared rooms need a server.");
-    dialog.close();
-  });
+  const note = getNote(activeSubjectId);
+  if (editor) note.html = sanitizeNotes(editor.innerHTML);
+  if (recallEditor) note.recall = recallEditor.value;
+  note.paper = paper;
+  save();
 }
 
 function enableBoardDrag(item) {
@@ -811,57 +1705,84 @@ function stopSound() {
 }
 
 async function startRecording() {
-  const status = document.getElementById("recording-status");
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+  const subjectId = activeSubjectId;
+  const page = activePage;
+  const userId = activeAuthUser?.id;
+  if (!subjectId || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
     notify("Audio recording isn't available in this browser.");
     return;
   }
   try {
     recorderStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const chunks = [];
-    mediaRecorder = new MediaRecorder(recorderStream);
-    mediaRecorder.addEventListener("dataavailable", event => { if (event.data.size) chunks.push(event.data); });
-    mediaRecorder.addEventListener("stop", () => {
-      const audio = new Audio(URL.createObjectURL(new Blob(chunks, { type: mediaRecorder.mimeType })));
-      status.replaceChildren(document.createTextNode("Recording saved for this visit. "), audio);
-      audio.controls = true;
-      recorderStream?.getTracks().forEach(track => track.stop());
+    let transcript = "";
+    const stream = recorderStream;
+    const recorder = new MediaRecorder(stream);
+    mediaRecorder = recorder;
+    recorder.addEventListener("dataavailable", event => { if (event.data.size) chunks.push(event.data); });
+    recorder.addEventListener("stop", () => {
+      stream.getTracks().forEach(track => track.stop());
       recorderStream = null;
-      const transcript = status.dataset.transcript;
-      if (transcript) {
-        const paragraph = document.createElement("p");
-        paragraph.textContent = `Transcript: ${transcript}`;
-        status.append(paragraph);
+      mediaRecorder = null;
+      const blob = new Blob(chunks, { type: (recorder.mimeType || "audio/webm").split(";")[0] });
+      if (blob.size > 2 * 1024 * 1024) {
+        notify("Recording is over 2 MB and wasn't saved. Try a shorter explanation.");
+        return;
       }
+      const reader = new FileReader();
+      reader.addEventListener("load", () => {
+        if (!activeAuthUser || activeAuthUser.id !== userId) return;
+        const note = getNote(subjectId, page);
+        note.audio = String(reader.result);
+        note.transcript = transcript;
+        save();
+        if (activeSubjectId === subjectId && activePage === page) render();
+        notify("Recording saved in your notebook.");
+      });
+      reader.addEventListener("error", () => notify("Couldn't save the recording."));
+      reader.readAsDataURL(blob);
     });
-    mediaRecorder.start();
-    status.textContent = "Recording…";
+    recorder.start();
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (SpeechRecognition) {
       speechRecognition = new SpeechRecognition();
       speechRecognition.continuous = true;
       speechRecognition.interimResults = true;
       speechRecognition.addEventListener("result", event => {
-        let text = "";
-        for (let i = 0; i < event.results.length; i++) text += event.results[i][0].transcript + " ";
-        status.dataset.transcript = text.trim();
+        transcript = Array.from(event.results).map(result => result[0].transcript).join(" ").trim();
+        const live = document.getElementById("live-transcript");
+        if (live) live.textContent = transcript;
       });
-      speechRecognition.addEventListener("error", event => console.warn("Transcription unavailable.", event.error));
+      speechRecognition.addEventListener("error", event => {
+        console.warn("Transcription unavailable.", event.error);
+        notify("Live transcription stopped; your audio can still be saved.");
+      });
       speechRecognition.start();
     } else {
-      status.dataset.transcript = "";
       notify("Recording started. Live transcription isn't supported in this browser.");
     }
-    const dialog = openDialog("Recording a lesson", `<p>Recording is happening on this device. Stop when you are finished.</p><div class="flex"><button class="button" data-stop-recording>Stop recording</button></div>`);
-    dialog.querySelector("[data-stop-recording]").addEventListener("click", () => {
+    const dialog = openDialog("Recording your explanation", `<p>Recording is happening on this device. Stop when you are finished.</p><p id="live-transcript" class="muted" aria-live="polite"></p><div class="flex"><button class="button" data-stop-recording>Stop and save</button></div>`);
+    const stop = () => {
       speechRecognition?.stop();
       speechRecognition = null;
-      mediaRecorder?.stop();
-      mediaRecorder = null;
+      if (recorder.state !== "inactive") recorder.stop();
+    };
+    const cleanupRecording = () => {
+      if (dialog.open) return;
+      stop();
+      dialog.removeEventListener("close", cleanupRecording);
+    };
+    dialog.addEventListener("close", cleanupRecording);
+    dialog.querySelector("[data-stop-recording]").addEventListener("click", () => {
+      stop();
+      dialog.removeEventListener("close", cleanupRecording);
       dialog.close();
     });
   } catch (error) {
     console.error("Could not start recording.", error);
+    if (mediaRecorder?.state !== "inactive") mediaRecorder?.stop();
+    recorderStream?.getTracks().forEach(track => track.stop());
+    recorderStream = null;
     notify("Microphone permission was denied or recording could not start.");
   }
 }
@@ -929,14 +1850,20 @@ async function submitAuth(event) {
 }
 
 async function signOut() {
-  if (!authClient) return;
-  const { error } = await authClient.auth.signOut();
-  if (error) {
-    console.error("Could not sign out.", error);
-    notify("Sign out failed. Please try again.");
-    return;
+  if (!isGuest) {
+    clearTimeout(syncTimer);
+    await queueSync();
+    const { error } = await authClient.auth.signOut();
+    if (error) {
+      console.error("Could not sign out.", error);
+      notify("Sign out failed. Please try again.");
+      return;
+    }
   }
   activeAuthUser = null;
+  syncEpoch++;
+  isGuest = false;
+  currentProfile = null;
   state = emptyState();
   activeSubjectId = null;
   document.getElementById("app").classList.add("hidden");
@@ -945,20 +1872,71 @@ async function signOut() {
   setAuthMode("signin");
 }
 
+function startGuestPreview() {
+  syncEpoch++;
+  isGuest = true;
+  activeAuthUser = { id: "guest" };
+  currentProfile = null;
+  state = loadState("guest");
+  state.user = "Guest";
+  document.getElementById("auth-screen").classList.add("hidden");
+  document.getElementById("app").classList.remove("hidden");
+  document.getElementById("user-name").textContent = "Guest";
+  document.getElementById("user-avatar").textContent = "🌷";
+  document.getElementById("today-label").textContent = dateLabel();
+  document.getElementById("sign-out").textContent = "Exit preview";
+  setSyncStatus("Guest preview: your work stays in this browser and does not sync.");
+  applyTheme();
+  render();
+}
+
+async function retryLibrarySync() {
+  if (!activeAuthUser || isGuest) return;
+  retryPendingProfile();
+  if (!syncLoadFailed) {
+    const metadata = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:sync:${activeAuthUser.id}`) || "null");
+    if (!syncBlocked && metadata?.dirty) queueSync();
+    return;
+  }
+  const userId = activeAuthUser.id;
+  const epoch = syncEpoch;
+  const generation = syncGeneration;
+  const previousRevision = syncRevision;
+  const loaded = await loadAccountLibrary(userId, false);
+  if (!activeAuthUser || isGuest || activeAuthUser.id !== userId || syncEpoch !== epoch) return;
+  if (syncLoadFailed) return;
+  if (syncGeneration !== generation) {
+    syncBlocked = true;
+    syncRevision = previousRevision;
+    setSyncStatus("Sync paused: local changes occurred while checking the account copy. Review sync options.");
+    return;
+  }
+  state = loaded;
+  state.user = currentProfile.display_name;
+  if (!syncBlocked) save();
+  applyTheme();
+  render();
+}
+
 async function initializeAuth() {
   const config = window.MARGINALIA_SUPABASE_CONFIG;
-  if (!window.supabase?.createClient || !config?.url || !config?.anonKey) {
-    document.getElementById("auth-submit").disabled = true;
-    document.getElementById("auth-setup-hint").classList.remove("hidden");
-    showAuthMessage("Add your Supabase project URL and publishable anon key to auth-config.js to enable sign-in.");
+  if (!config?.url || !config?.anonKey || !window.supabase?.createClient) {
+    document.getElementById("guest-button").disabled = false;
+    if (!config?.url || !config?.anonKey) document.getElementById("auth-setup-hint").classList.remove("hidden");
+    showAuthMessage(!config?.url || !config?.anonKey
+      ? "Add your Supabase project URL and publishable anon key to auth-config.js to enable sign-in."
+      : "The sign-in service couldn't load. Check your connection and try again.");
     return;
   }
   authClient = window.supabase.createClient(config.url, config.anonKey, {
     auth: { autoRefreshToken: true, persistSession: true, detectSessionInUrl: true }
   });
+  document.getElementById("auth-submit").disabled = false;
   authClient.auth.onAuthStateChange(event => {
-    if (event === "SIGNED_OUT" && activeAuthUser) {
+    if (event === "SIGNED_OUT" && activeAuthUser && !isGuest) {
       activeAuthUser = null;
+      syncEpoch++;
+      currentProfile = null;
       state = emptyState();
       document.getElementById("app").classList.add("hidden");
       document.getElementById("auth-screen").classList.remove("hidden");
@@ -967,21 +1945,42 @@ async function initializeAuth() {
   try {
     const { data, error } = await authClient.auth.getSession();
     if (error) throw error;
-    if (data.session) await setAuthenticatedUser(data.session.user, false, false);
+    if (data.session && !isGuest) {
+      await setAuthenticatedUser(data.session.user, false, false);
+    }
   } catch (error) {
     console.error("Could not restore the Supabase session.", error);
     showAuthMessage("Couldn't restore your sign-in session. Please sign in again.");
+  } finally {
+    document.getElementById("guest-button").disabled = false;
   }
 }
 
 document.querySelectorAll("[data-auth-mode]").forEach(button => button.addEventListener("click", () => setAuthMode(button.dataset.authMode)));
 document.getElementById("auth-form").addEventListener("submit", submitAuth);
+document.getElementById("guest-button").addEventListener("click", startGuestPreview);
 document.getElementById("sign-out").addEventListener("click", signOut);
+document.getElementById("guide-button").addEventListener("click", openWelcomeTour);
+document.getElementById("about-button").addEventListener("click", () => openDialog("About / Why I Built Marginalia", `<p>Marginalia is a gentle study space built around the idea that your wellbeing matters more than a streak or a perfect schedule.</p><p>Choose your pace, practice without judgment, and rest whenever you need to. Every completed session counts, however short. This is a learning tool, not mental-health care.</p><button class="button" data-close-dialog>Back to your library</button>`));
+document.getElementById("suggestion-button").addEventListener("click", openSuggestionBox);
+document.getElementById("theme-button").addEventListener("click", () => {
+  state.theme = state.theme === "dusk" ? "warm" : "dusk";
+  applyTheme();
+  save();
+});
 document.getElementById("navigation").addEventListener("click", event => {
   const button = event.target.closest("[data-view]");
   if (button) { event.preventDefault(); setView(button.dataset.view); }
 });
 document.getElementById("bell-button").addEventListener("click", renderPostcardDialog);
+window.addEventListener("online", retryLibrarySync);
+document.getElementById("next-excerpt").addEventListener("click", () => { excerptIndex = (excerptIndex + 1) % EXCERPTS.length; showExcerpt(); });
+document.getElementById("save-excerpt").addEventListener("click", () => {
+  state.boardItems.push({ text: currentExcerpt(), font: "Georgia", x: 8 + Math.random() * 48, y: 8 + Math.random() * 45 });
+  save();
+  notify("Passage saved to your vision board.");
+});
+showExcerpt();
 
 setAuthMode("signin");
 initializeAuth();
