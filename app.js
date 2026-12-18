@@ -845,10 +845,18 @@ async function openSyncOptions() {
   });
 }
 
+function renderAboutMission() {
+  return `<div class="about-mission">
+    <p>For years, I tried countless study methods and websites, but many of them fell short. Some lacked structure, others prioritized completion over comprehension, and nearly all of them relied on a one-size-fits-all-approach. As I constantly watched my classmates struggle with burn out and fight through exhaustion to continue a study session, I realized one thing: traditional study culture isn’t built for the students who are experiencing burn out or are overwhelmed.</p>
+    <p>So, I created Marginalia as part of my mission to advocate for mental health in education, proving that academic success shouldn’t come at the cost of a student’s well-being. By combining evidence-based study techniques with flexible, low-pressure pacing, Marginalia is designed to help students protect their energy, enjoy learning, and succeed on their own terms—completely for free!</p>
+    <p>-Built by a student, for students.</p>
+  </div>`;
+}
+
 function renderAbout() {
   return `<section class="card pad science-page">
     <h2>Why Marginalia?</h2>
-    <p>Marginalia is a quieter place to learn: a library that makes room for rest, realistic goals, and progress without streaks. No productivity tool can guarantee a particular outcome; use what helps you and take breaks when needed.</p>
+    ${renderAboutMission()}
     <h3>Testing effect</h3><p>Practicing retrieval can strengthen later recall more than rereading alone. <a href="https://doi.org/10.1111/j.1467-9280.2006.01693.x" target="_blank" rel="noopener noreferrer">Roediger &amp; Karpicke (2006) ↗</a></p>
     <h3>Spacing effect</h3><p>Returning to material over time can support durable learning. <a href="https://doi.org/10.1111/j.1467-9280.2006.01693.x" target="_blank" rel="noopener noreferrer">Roediger &amp; Karpicke (2006) ↗</a> · <a href="https://doi.org/10.1037/0033-2909.132.3.354" target="_blank" rel="noopener noreferrer">Cepeda et al. (2006) ↗</a></p>
     <h3>Self-explanation</h3><p>Explaining an idea in your own words can help connect it to what you already know. <a href="https://doi.org/10.1207/s15516709cog1302_1" target="_blank" rel="noopener noreferrer">Chi et al. (1989) ↗</a></p>
@@ -2037,7 +2045,7 @@ document.getElementById("auth-form").addEventListener("submit", submitAuth);
 document.getElementById("guest-button").addEventListener("click", startGuestPreview);
 document.getElementById("sign-out").addEventListener("click", signOut);
 document.getElementById("guide-button").addEventListener("click", openWelcomeTour);
-document.getElementById("about-button").addEventListener("click", () => openDialog("About / Why I Built Marginalia", `<p>Marginalia is a gentle study space built around the idea that your wellbeing matters more than a streak or a perfect schedule.</p><p>Choose your pace, practice without judgment, and rest whenever you need to. Every completed session counts, however short. This is a learning tool, not mental-health care.</p><button class="button" data-close-dialog>Back to your library</button>`));
+document.getElementById("about-button").addEventListener("click", () => openDialog("About / Why I Built Marginalia", `${renderAboutMission()}<button class="button" data-close-dialog>Back to your library</button>`));
 document.getElementById("suggestion-button").addEventListener("click", openSuggestionBox);
 document.getElementById("theme-button").addEventListener("click", () => {
   state.theme = state.theme === "dusk" ? "warm" : "dusk";
