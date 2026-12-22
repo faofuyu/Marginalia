@@ -37,7 +37,7 @@ Offline profile edits are stored as drafts and retried on reconnection. A userna
 
 Create an account with a display name and unique username; sign in using email and password. Your name and username appear in the app and can be changed in **Profile & settings**. Profiles remain private to their owner; friend discovery and connections are not yet available.
 
-Use **Organize shelves** below the bookshelf to move existing books, or **Move book to shelf** inside a notebook. Moving an archived book to a shelf restores it; its notes and pages stay with the book.
+Choose **Add a shelf** to create and name your own shelves before adding books. Use **Organize shelves** below the bookshelf to move existing books, or **Move book to shelf** inside a notebook. Moving an archived book to a shelf restores it; its notes and pages stay with the book. Existing shelves containing books remain available, including older default shelves.
 
 Delete a book from **Organize shelves** or inside its notebook. After confirmation, its notes, pages, quizzes and recordings are permanently removed; study history and published community copies remain.
 

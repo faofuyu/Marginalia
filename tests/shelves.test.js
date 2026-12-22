@@ -11,7 +11,7 @@ const escaping = source.slice(source.indexOf("function escapeHtml("), source.ind
 function setup(state) {
   let submit;
   const context = vm.createContext({
-    state, SHELVES: ["Math & Science", "Electives"],
+    state,
     FormData: class { constructor(values) { this.values = values; } get(name) { return this.values[name] ?? null; } },
     openDialog(title, html) {
       context.title = title;
@@ -77,13 +77,13 @@ test("archived books remain archived unless explicitly moved from the notebook",
   assert.equal(context.saves, 1);
 });
 
-test("unavailable shelves and the Electives default remain unchanged without a move", () => {
+test("legacy shelf assignments and books without a shelf remain available without a move", () => {
   const subjects = [{ id: "one", name: "<Book>" }, { id: "two", name: "Other", shelf: "Old shelf" }];
   const { context, submit } = setup({ subjects, customShelves: [] });
   context.openOrganizeShelves();
   assert.match(context.html, /&lt;Book&gt;/);
-  assert.match(context.html, /Current shelf: Old shelf \(unavailable\)/);
-  submit({ "book-0": "Electives", "book-1": "" });
+  assert.match(context.html, /<option value="Old shelf" selected>Old shelf<\/option>/);
+  submit({ "book-0": "Electives", "book-1": "Old shelf" });
   assert.equal(subjects[0].shelf, undefined);
   assert.equal(subjects[1].shelf, "Old shelf");
   assert.equal(context.saves, undefined);
@@ -91,13 +91,59 @@ test("unavailable shelves and the Electives default remain unchanged without a m
 
 test("rejects invalid destinations without changing any books", () => {
   const subjects = [{ id: "one", name: "First" }, { id: "two", name: "Second" }];
-  const { context, submit } = setup({ subjects, customShelves: [] });
+  const { context, submit } = setup({ subjects, customShelves: ["Math & Science"] });
   context.openOrganizeShelves();
   submit({ "book-0": "Math & Science", "book-1": "Invalid" });
   assert.equal(subjects[0].shelf, undefined);
   assert.equal(subjects[1].shelf, undefined);
   assert.match(context.message, /available bookshelf/);
   assert.equal(context.closed, undefined);
+});
+
+test("new libraries start with no preset shelves and retain legacy shelves with books", () => {
+  const state = { subjects: [], customShelves: [] };
+  const { context } = setup(state);
+  assert.deepEqual(Array.from(context.availableShelves()), []);
+  state.customShelves.push("My projects");
+  state.subjects.push(
+    { id: "one", name: "Biology", shelf: "Math & Science" },
+    { id: "two", name: "Art" },
+    { id: "three", name: "Chemistry", shelf: "Math & Science", archivedYear: "2025" }
+  );
+  assert.deepEqual(Array.from(context.availableShelves()), ["My projects", "Math & Science", "Electives"]);
+});
+
+test("adding the first book guides students through creating a shelf", () => {
+  const state = { subjects: [], customShelves: [] };
+  const handlers = {};
+  const context = vm.createContext({
+    state,
+    FormData: class { constructor(values) { this.values = values; } get(name) { return this.values[name] ?? null; } },
+    openDialog(title, html) {
+      context.title = title;
+      context.html = html;
+      return {
+        close() {},
+        querySelector(selector) {
+          return { addEventListener(event, callback) { handlers[`${selector}:${event}`] = callback; } };
+        }
+      };
+    },
+    save() { context.saves = (context.saves || 0) + 1; },
+    render() {},
+    notify(message) { context.message = message; }
+  });
+  const forms = source.slice(source.indexOf("function openSubjectForm("), source.indexOf("function openPennantForm("));
+  vm.runInContext(`${escaping}\n${shelfHelper}\n${forms}`, context);
+  context.openSubjectForm();
+  assert.equal(context.title, "Create a shelf first");
+  handlers["[data-create-shelf]:click"]();
+  assert.equal(context.title, "Add a bookshelf");
+  handlers["#shelf-form:submit"]({ preventDefault() {}, currentTarget: { name: "Study plans" } });
+  assert.deepEqual(Array.from(state.customShelves), ["Study plans"]);
+  assert.equal(context.title, "Add a subject book");
+  assert.match(context.html, /Study plans/);
+  assert.equal(context.saves, 1);
 });
 
 test("book deletion requires confirmation and preserves history and other books", () => {
