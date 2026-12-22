@@ -1,6 +1,6 @@
 # Marginalia
 
-Marginalia is a cozy, library-themed study-space web app. Supabase provides email/password authentication, unique usernames, and account library sync. Guest preview remains in the current browser.
+Marginalia is a cozy, library-themed study-space web app. Supabase provides email/password authentication, unique usernames, account personalization survey responses, and account library sync. Guest preview remains in the current browser.
 
 ## Run it
 
@@ -15,7 +15,7 @@ Then visit `http://localhost:8000`.
 ## Configure real sign-in
 
 1. Create a Supabase project and enable the **Email** provider under **Authentication → Providers**.
-2. In the Supabase SQL Editor, run [`supabase/schema.sql`](supabase/schema.sql). Run the updated file again if the project was configured previously: it adds the private library sync and study-cache tables and their access policies.
+2. In the Supabase SQL Editor, run [`supabase/schema.sql`](supabase/schema.sql). Run the updated file again if the project was configured previously: it adds the personalization survey field to profiles plus the private library sync and study-cache tables and their access policies.
 3. For Vercel deployment, add these environment variables in **Project Settings → Environment Variables**:
 
    - `MARGINALIA_SUPABASE_URL`: the Supabase **Project URL**

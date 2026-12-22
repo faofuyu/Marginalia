@@ -4,8 +4,12 @@ create table if not exists public.profiles (
     check (username ~ '^[a-z0-9_]{3,24}$'),
   display_name text not null
     check (char_length(display_name) between 2 and 40),
+  personalization jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now()
 );
+
+alter table public.profiles
+  add column if not exists personalization jsonb not null default '{}'::jsonb;
 
 alter table public.profiles enable row level security;
 
