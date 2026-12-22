@@ -9,7 +9,6 @@ const METHOD_DETAILS = {
   Chunking: ["🧩", "Break big topics into smaller, easier-to-hold pieces."],
   "Independent study": ["📖", "Choose your own path through today's material."]
 };
-const SHELVES = ["AP Classes", "Social Studies", "Math & Science", "World Languages", "Electives"];
 const QUOTES = [
   "You don't have to be perfect to make progress.",
   "A little progress each day adds up to big results.",
@@ -411,7 +410,14 @@ function render() {
 }
 
 function subjectById(id) { return state.subjects.find(subject => subject.id === id); }
-function availableShelves() { return [...SHELVES, ...(state.customShelves || [])]; }
+function availableShelves() {
+  const shelves = [...(state.customShelves || [])];
+  state.subjects.forEach(subject => {
+    const shelf = subject.shelf || "Electives";
+    if (!shelves.includes(shelf)) shelves.push(shelf);
+  });
+  return shelves;
+}
 function safeColor(value, fallback) { return /^#[0-9a-f]{6}$/i.test(value || "") ? value : fallback; }
 function topBookshelf() {
   const decorations = { flower: "✿", leaf: "❧", star: "✦", book: "✧" };
@@ -428,7 +434,7 @@ function topBookshelf() {
     return `<section class="shelf-tier"><div class="shelf-heading"><h3>${escapeHtml(shelf)}</h3>${tierIndex === 0 && trinket ? `<span class="shelf-trinket" aria-label="${escapeHtml(trinket[0])}">${trinket[1]}</span>` : ""}</div><div class="book-shelf">${bookend}${books(subjects, true) || `<span class="shelf-empty">Room for a book</span>`}${bookend}</div></section>`;
   }).join("");
   const archived = state.subjects.filter(subject => subject.archivedYear);
-  return `<div class="pennant-row">${pennants}</div>${tiers}
+  return `<div class="pennant-row">${pennants}</div>${tiers || `<p class="muted">Create a shelf to start organizing your books.</p>`}
     <details class="shelf-tier"><summary>Archive Year (${archived.length})</summary><div class="book-shelf">${books(archived) || `<span class="shelf-empty">No archived books yet.</span>`}</div></details>
     <details class="shelf-tier"><summary>Community Shelf · read-only</summary><p class="muted">Read pages that other members chose to share. Shared pages are visible to every signed-in member.</p><button class="button secondary small" data-action="browse-community">Browse shared pages</button></details>
     ${rewards.length ? `<p class="muted">Your shelf decorations: ${rewards.map(escapeHtml).join(" · ")}</p>` : ""}`;
@@ -455,7 +461,7 @@ function renderLibrary() {
       </div>
       <section class="card pad">
         <div class="section-head"><h2>Your bookshelf</h2><button class="button quiet small" data-action="add-subject">＋ Add a subject</button></div>
-        <div class="chips"><button class="button secondary small" data-action="add-shelf">＋ Custom shelf</button><button class="button secondary small" data-action="add-pennant">＋ College pennant</button><button class="button secondary small" data-action="archive-year">Archive year</button></div>
+        <div class="chips"><button class="button secondary small" data-action="add-shelf">＋ Add a shelf</button><button class="button secondary small" data-action="add-pennant">＋ College pennant</button><button class="button secondary small" data-action="archive-year">Archive year</button></div>
         ${state.pendingRewards ? `<p class="recommend">You have ${state.pendingRewards} decoration ${state.pendingRewards === 1 ? "reward" : "rewards"} to choose. <button class="button secondary small" data-action="choose-reward">Choose reward</button></p>` : ""}
         ${topBookshelf()}
         <div class="shelf-caption"><span>${state.subjects.length} subject books</span><button class="button quiet small" data-action="organize-shelves">Organize shelves ↗</button></div>
@@ -1430,6 +1436,14 @@ function openOrganizeShelves(subjectId = null) {
 }
 
 function openSubjectForm(existing = null) {
+  if (!availableShelves().length) {
+    const dialog = openDialog("Create a shelf first", `<p>Give your first shelf a name before adding a subject book.</p><div class="flex"><button type="button" class="button quiet" data-close-dialog>Cancel</button><button type="button" class="button" data-create-shelf>Create a shelf</button></div>`);
+    dialog.querySelector("[data-create-shelf]").addEventListener("click", () => {
+      dialog.close();
+      openShelfForm(true);
+    });
+    return;
+  }
   const dialog = openDialog(existing ? "Edit subject book" : "Add a subject book", `<form id="subject-form">
     <div class="field"><label for="subject-name">Subject</label><input id="subject-name" name="name" required maxlength="50" value="${escapeHtml(existing?.name || "")}" placeholder="e.g. AP Biology"></div>
     <div class="field"><label for="subject-detail">Shelf label</label><input id="subject-detail" name="detail" maxlength="60" value="${escapeHtml(existing?.detail || "")}" placeholder="e.g. Life & cells"></div>
@@ -1447,6 +1461,10 @@ function openSubjectForm(existing = null) {
     const cover = data.get("cover");
     const decor = data.get("decor");
     const shelf = data.get("shelf");
+    if (!availableShelves().includes(shelf)) {
+      notify("Choose an available bookshelf.");
+      return;
+    }
     if (existing) {
       Object.assign(existing, { name, detail, cover, decor, shelf });
       if (data.has("restore")) delete existing.archivedYear;
@@ -1457,7 +1475,7 @@ function openSubjectForm(existing = null) {
   });
 }
 
-function openShelfForm() {
+function openShelfForm(continueToBook = false) {
   const dialog = openDialog("Add a bookshelf", `<form id="shelf-form"><label class="field">Shelf name<input name="name" maxlength="50" required></label><button class="button">Add shelf</button></form>`);
   dialog.querySelector("#shelf-form").addEventListener("submit", event => {
     event.preventDefault();
@@ -1468,6 +1486,7 @@ function openShelfForm() {
     }
     state.customShelves = [...(state.customShelves || []), name];
     save(); dialog.close(); render();
+    if (continueToBook) openSubjectForm();
   });
 }
 
