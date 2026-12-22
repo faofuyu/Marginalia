@@ -1,5 +1,14 @@
 const STORAGE_KEY = "marginalia-v1";
 const METHODS = ["Feynman", "Active recall", "Spaced repetition", "Interleaving", "Mind maps / graphic organizers", "Chunking", "Independent study"];
+const METHOD_DETAILS = {
+  Feynman: ["💬", "Explain an idea simply, as if teaching a friend."],
+  "Active recall": ["🧠", "Practice remembering before looking at your notes."],
+  "Spaced repetition": ["🌱", "Revisit tricky ideas over time, not all at once."],
+  Interleaving: ["🔀", "Mix related problem types to practice choosing a strategy."],
+  "Mind maps / graphic organizers": ["🕸️", "Connect ideas visually and see how they fit together."],
+  Chunking: ["🧩", "Break big topics into smaller, easier-to-hold pieces."],
+  "Independent study": ["📖", "Choose your own path through today's material."]
+};
 const SHELVES = ["AP Classes", "Social Studies", "Math & Science", "World Languages", "Electives"];
 const QUOTES = [
   "You don't have to be perfect to make progress.",
@@ -31,6 +40,58 @@ const RESOURCES = [
   { exam: "SAT", title: "Official SAT practice", detail: "Free practice and preparation from College Board.", url: "https://satsuite.collegeboard.org/practice" },
   { exam: "AP Exams", title: "AP course and exam pages", detail: "Explore AP subjects, exam information, and sample questions.", url: "https://apstudents.collegeboard.org/" },
   { exam: "General", title: "Build a steady study routine", detail: "Plan review sessions and leave room for breaks.", url: "https://www.edutopia.org/article/strategies-students-self-regulated-learning/" }
+];
+const PERSONALIZATION_SURVEY = [
+  {
+    id: "ap_honors_load",
+    prompt: "How many AP/Honors classes are you taking?",
+    options: [
+      ["focused_core", "Focused Core Load (0–1 AP / Honors)"],
+      ["steady_challenge", "Steady Challenge (2–3 AP / Honors)"],
+      ["heavy_rigor", "Heavy Rigor Load (4–5+ AP / Dual Enrollment)"]
+    ]
+  },
+  {
+    id: "school_level",
+    prompt: "What best describes you?",
+    options: [
+      ["middle_school", "Middle School"],
+      ["high_school", "High School"],
+      ["college", "College"]
+    ]
+  },
+  {
+    id: "student_type",
+    prompt: "What kind of student are you?",
+    options: [
+      ["overwhelmed_perfectionist", "The Overwhelmed Perfectionist"],
+      ["last_minute_crammer", "The Last-Minute Crammer"],
+      ["busy_balancer", "The Busy Balancer"],
+      ["fresh_start_explorer", "The Fresh-Start Explorer"]
+    ]
+  },
+  {
+    id: "favorite_pastime",
+    prompt: "What’s your favorite pastime?",
+    options: [
+      ["reading_writing", "Reading/Writing"],
+      ["learning_language", "Learning a new language"],
+      ["gaming", "Gaming"],
+      ["drawing_painting", "Drawing/Painting"],
+      ["doom_scrolling", "Doom-scrolling"]
+    ]
+  },
+  {
+    id: "study_method",
+    prompt: "How do you usually study?",
+    options: [
+      ["active_recall", "Active recall"],
+      ["feynman_method", "Feynman Method"],
+      ["chunking", "Chunking"],
+      ["graphic_organizers", "Graphic organizers"],
+      ["reread_highlight", "I just reread my notes and highlight."]
+    ]
+  }
 ];
 const emptyState = () => ({
   user: "",
@@ -197,7 +258,7 @@ async function loadAccountLibrary(userId, cacheRemote = true) {
 
 function applyTheme() {
   document.documentElement.dataset.theme = state.theme === "dusk" ? "dusk" : "warm";
-  document.getElementById("theme-button").textContent = state.theme === "dusk" ? "Warm Parchment" : "Soft Dusk";
+  document.getElementById("theme-button").textContent = state.theme === "dusk" ? "Toasty Café" : "Dark Forest";
 }
 
 function escapeHtml(value = "") {
@@ -271,7 +332,7 @@ async function setAuthenticatedUser(user, isNewAccount = false, showLoginCheckin
   try {
     ({ data: profile, error } = await authClient
       .from("profiles")
-      .select("username, display_name")
+      .select("username, display_name, personalization")
       .eq("id", user.id)
       .maybeSingle());
   } catch (requestError) { error = requestError; }
@@ -291,7 +352,8 @@ async function setAuthenticatedUser(user, isNewAccount = false, showLoginCheckin
   catch (storageError) { console.error("Could not read the cached profile.", storageError); }
   const authenticatedProfile = profile || cachedProfile || {
     username: String(user.user_metadata?.username || "").trim().toLowerCase(),
-    display_name: String(user.user_metadata?.display_name || "").trim() || user.email || "Marginalia reader"
+    display_name: String(user.user_metadata?.display_name || "").trim() || user.email || "Marginalia reader",
+    personalization: {}
   };
   currentProfile = authenticatedProfile;
   if (profile) {
@@ -314,7 +376,7 @@ async function setAuthenticatedUser(user, isNewAccount = false, showLoginCheckin
     if (metadata.dirty) save();
   }
   retryPendingProfile();
-  if (!state.onboardingComplete && (isNewAccount || !state.subjects.length)) openReaderSurvey();
+  if (authenticatedProfile.personalization?.survey_version !== 1 && !state.onboardingComplete && (isNewAccount || !state.subjects.length)) openReaderSurvey();
   else if (showLoginCheckin) openCheckin();
 }
 
@@ -866,48 +928,87 @@ function renderAbout() {
 }
 
 function openReaderSurvey() {
-  const dialog = openDialog("Your reader survey", `<p>Three optional questions help your librarian suggest a starting point. GPA, energy, and stress are used only for this suggestion and aren't saved.</p>
-    <form id="reader-survey">
-      <label class="field">1. Current classes <small class="muted">Separate class names with commas.</small><input name="classes" maxlength="400" placeholder="Biology, English, Algebra"></label>
-      <label class="field">2. Optional GPA <input name="gpa" type="number" min="0" max="5" step="0.01"></label>
-      <label class="field">Energy or stress today <select name="energy"><option value="">Prefer not to say</option><option value="low">Low energy / feeling stressed</option><option value="steady">Feeling steady</option><option value="high">Lots of energy</option></select></label>
-      <label class="field">3. Current study habits <select name="habits"><option value="">Choose if you'd like</option><option value="reread">I mostly reread and highlight</option><option value="recall">I practice recalling without notes</option><option value="practice">I solve practice problems</option><option value="mixed">I use a mix of methods</option></select></label>
-      <label class="field">Free college pennant (optional): school name<input name="school" maxlength="50"></label>
-      <div class="chips"><label>Felt <input type="color" name="pennant-background" value="#79564b"></label><label>Lettering <input type="color" name="pennant-ink" value="#f5e7d0"></label></div>
-      <div class="flex"><button type="button" class="button quiet" data-survey-skip>Skip survey</button><button class="button" type="submit">See my study prescription</button></div>
-    </form>`);
-  const finish = () => {
-    state.onboardingComplete = true;
-    save();
-    dialog.close();
-    openWelcomeTour();
+  const dialog = openDialog("Personalizing your account…", `<div id="personalization-survey"></div>`, "personalization-dialog");
+  const answers = {};
+  let step = 0;
+  let saving = false;
+  const survey = dialog.querySelector("#personalization-survey");
+  const renderStep = (message = "") => {
+    const question = PERSONALIZATION_SURVEY[step];
+    survey.innerHTML = `<p class="eyebrow">${step + 1} of ${PERSONALIZATION_SURVEY.length}</p>
+      <h3>${escapeHtml(question.prompt)}</h3>
+      ${question.id === "study_method" ? `<aside class="personalization-note"><strong>Librarian’s note:</strong><p>According to science, rereading notes and highlighting relies on passive recognition. It may not be the most effective way to study, but that’s okay—you can build new habits at your own pace.</p></aside>` : ""}
+      <div class="personalization-options" role="group" aria-label="${escapeHtml(question.prompt)}">
+        ${question.options.map(([value, label]) => `<button type="button" class="personalization-option${answers[question.id] === value ? " selected" : ""}" data-option="${value}" aria-pressed="${answers[question.id] === value}">${escapeHtml(label)}</button>`).join("")}
+      </div>
+      <p class="personalization-message" role="status" aria-live="polite">${escapeHtml(message)}</p>
+      <div class="personalization-actions">
+        <button type="button" class="button quiet" data-previous ${step === 0 || saving ? "disabled" : ""}>Back</button>
+        <button type="button" class="button" data-next ${!answers[question.id] || saving ? "disabled" : ""}>${step === PERSONALIZATION_SURVEY.length - 1 ? "Save and continue" : "Next"}</button>
+      </div>`;
   };
-  dialog.querySelector("[data-survey-skip]").addEventListener("click", finish);
-  dialog.querySelector("#reader-survey").addEventListener("submit", event => {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const school = String(data.get("school") || "").trim();
-    if (school) state.pennants.push({ name: school, background: safeColor(data.get("pennant-background"), "#79564b"), ink: safeColor(data.get("pennant-ink"), "#f5e7d0") });
-    const names = String(data.get("classes") || "").split(",").map(name => name.trim()).filter(Boolean).slice(0, 30);
-    names.forEach(name => {
-      if (!state.subjects.some(subject => subject.name.toLowerCase() === name.toLowerCase())) {
-        state.subjects.push({ id: crypto.randomUUID(), name: name.slice(0, 50), detail: "", cover: "sage", decor: "book" });
-      }
-    });
-    const energy = data.get("energy");
-    const habit = data.get("habits");
-    const suggestion = habit === "reread"
-      ? "After reading a short section, close your notes and try recalling three ideas. Then check what you missed."
-      : habit === "practice"
-      ? "Keep practicing, then mix a few problem types and explain how you chose an approach."
-      : "Try recalling the main ideas without looking, then revisit the tricky parts on another day.";
-    state.prescription = `${energy === "low" ? "Start gently with a short session and take breaks. " : "Choose a comfortable session length. "}${suggestion}`;
-    state.onboardingComplete = true;
-    save();
-    dialog.close();
-    const prescription = openDialog("Your librarian's study prescription", `<p>${escapeHtml(state.prescription)}</p><p class="muted">This is a flexible starting point, not a grade or diagnosis. Change it whenever you like.</p><button class="button" data-tour>Continue to your library guide</button>`);
-    prescription.querySelector("[data-tour]").addEventListener("click", () => { prescription.close(); openWelcomeTour(); });
+  dialog.addEventListener("cancel", event => event.preventDefault());
+  survey.addEventListener("click", async event => {
+    const option = event.target.closest("[data-option]");
+    if (option && !saving) {
+      const question = PERSONALIZATION_SURVEY[step];
+      answers[question.id] = option.dataset.option;
+      renderStep();
+      return;
+    }
+    if (event.target.closest("[data-previous]") && step > 0 && !saving) {
+      step--;
+      renderStep();
+      return;
+    }
+    if (!event.target.closest("[data-next]") || !answers[PERSONALIZATION_SURVEY[step].id] || saving) return;
+    if (step < PERSONALIZATION_SURVEY.length - 1) {
+      step++;
+      renderStep();
+      return;
+    }
+    saving = true;
+    renderStep("Saving your answers…");
+    try {
+      const personalization = await savePersonalizationSurvey(answers);
+      state.prescription = personalization.responses.study_method === "reread_highlight"
+        ? "After reading a short section, close your notes and try recalling a few ideas. Then check what you missed."
+        : "Try your preferred study method, then revisit the trickiest ideas on another day.";
+      state.onboardingComplete = true;
+      save();
+      dialog.close();
+      const prescription = openDialog("Your librarian's study prescription", `<p>${escapeHtml(state.prescription)}</p><p class="muted">This is a flexible starting point, not a grade or diagnosis. Change it whenever you like.</p><button class="button" data-tour>Continue to your library guide</button>`);
+      prescription.querySelector("[data-tour]").addEventListener("click", () => { prescription.close(); openWelcomeTour(); });
+    } catch (error) {
+      console.error("Could not save the personalization survey.", error);
+      saving = false;
+      renderStep(error instanceof Error ? `Your answers couldn't be saved: ${error.message}` : "Your answers couldn't be saved. Please try again.");
+    }
   });
+  renderStep();
+}
+
+async function savePersonalizationSurvey(responses) {
+  const answers = {};
+  for (const { id, options } of PERSONALIZATION_SURVEY) {
+    const value = responses[id];
+    if (!options.some(([optionValue]) => optionValue === value)) {
+      throw new Error("Please answer every survey question.");
+    }
+    answers[id] = value;
+  }
+  const personalization = { survey_version: 1, responses: answers };
+  const { data, error } = await authClient.from("profiles")
+    .update({ personalization })
+    .eq("id", activeAuthUser.id)
+    .select("personalization")
+    .single();
+  if (error) throw error;
+  if (!data?.personalization) throw new Error("Supabase did not confirm the saved answers.");
+  currentProfile = { ...currentProfile, personalization: data.personalization };
+  try { localStorage.setItem(`${STORAGE_KEY}:profile:${activeAuthUser.id}`, JSON.stringify(currentProfile)); }
+  catch (storageError) { console.error("Could not cache the saved personalization survey.", storageError); }
+  return data.personalization;
 }
 
 function openWelcomeTour() {
@@ -980,7 +1081,7 @@ async function saveProfile(event) {
       .from("profiles")
       .update({ display_name: displayName, username })
       .eq("id", activeAuthUser.id)
-      .select("username, display_name")
+      .select("username, display_name, personalization")
       .single();
     if (error) throw error;
     if (activeAuthUser?.id !== userId || isGuest) return;
@@ -1020,7 +1121,7 @@ async function retryPendingProfile() {
   try {
     const { base, draft } = JSON.parse(pendingText);
     const { data, error } = await authClient.from("profiles").update(draft).eq("id", userId)
-      .eq("username", base.username).eq("display_name", base.display_name).select("username, display_name").maybeSingle();
+      .eq("username", base.username).eq("display_name", base.display_name).select("username, display_name, personalization").maybeSingle();
     if (error) throw error;
     if (activeAuthUser?.id !== userId || isGuest || localStorage.getItem(key) !== pendingText) return;
     if (!data) { notify("Profile changed elsewhere. Review your saved draft in Profile & settings."); return; }
@@ -1112,17 +1213,29 @@ function openMethodPicker(mode = "signup", defaultSubjectId = "", suggestedPace 
   const dialog = openDialog(isSignup ? "How do you usually like to study?" : "How would you like to study today?", `
     <p>${isSignup ? "Choose any methods you enjoy. You can change these preferences anytime." : "Choose one method to try, or pick a Pomodoro timer for this session."}</p>
     <details><summary>Why this works</summary><p class="muted">Retrieval, explanation, spacing, and mixing related topics can help learning. Choose what fits your energy today.</p></details>
-    <div class="chips method-choices" style="margin:15px 0">${METHODS.map(method => `<button class="chip ${selected.includes(method) ? "selected" : ""}" data-method="${escapeHtml(method)}">${escapeHtml(method)}</button>`).join("")}</div>
+    <div class="method-choices">${METHODS.map(method => {
+      const [icon, detail] = METHOD_DETAILS[method];
+      return `<button class="method-card ${selected.includes(method) ? "selected" : ""}" data-method="${escapeHtml(method)}" aria-pressed="${selected.includes(method)}"><span class="method-icon" aria-hidden="true">${icon}</span><span class="method-name">${escapeHtml(method)}</span><span class="method-detail">${escapeHtml(detail)}</span></button>`;
+    }).join("")}</div>
     ${isSignup ? "" : `<div class="field"><label for="session-subject">Subject</label><select id="session-subject">${state.subjects.map(subject => `<option value="${escapeHtml(subject.id)}" ${defaultSubjectId === subject.id ? "selected" : ""}>${escapeHtml(subject.name)}</option>`).join("") || `<option value="">Add a subject first</option>`}</select></div><div id="method-recommendation" class="recommend"><strong>✦ What's recommended for the subjects you're taking</strong><span></span></div>
-      <label class="field">Recommended pace (you can change it)<select id="timer-preset"><option value="open" ${suggestedPace === "open" ? "selected" : ""}>Pressure-Free · Open-ended stopwatch</option><option value="10:5" ${suggestedPace === "10:5" ? "selected" : ""}>Gentle Warmup · 10 min focus / 5 min break</option><option value="25:5" ${suggestedPace === "25:5" ? "selected" : ""}>Classic Rhythm · 25 / 5</option><option value="45:10" ${suggestedPace === "45:10" ? "selected" : ""}>Deep Dive · 45 / 10</option><option value="custom">Custom Pace</option></select></label>
-      <div id="timer-custom" class="hidden"><label class="field">Focus minutes (1–120)<input id="focus-minutes" type="number" min="1" max="120" value="25"></label><label class="field">Break minutes (1–60)<input id="break-minutes" type="number" min="1" max="60" value="5"></label></div>
+      <section class="session-plan"><div class="section-head"><h3>Set your session pace</h3><span class="pace-recommendation">A gentle starting point</span></div><p class="muted">Pick a rhythm that feels right. You can stop or take a break whenever you need.</p>
+        <label class="field" for="timer-preset">Study and break rhythm<select id="timer-preset"><option value="open" ${suggestedPace === "open" ? "selected" : ""}>Pressure-Free · Open-ended stopwatch</option><option value="10:5" ${suggestedPace === "10:5" ? "selected" : ""}>Gentle Warmup · 10 min focus / 5 min break</option><option value="25:5" ${suggestedPace === "25:5" ? "selected" : ""}>Classic Rhythm · 25 / 5</option><option value="45:10" ${suggestedPace === "45:10" ? "selected" : ""}>Deep Dive · 45 / 10</option><option value="custom">Custom Pace</option></select></label>
+        <div id="timer-custom" class="timer-custom-grid hidden"><label class="field" for="focus-minutes">Focus minutes<input id="focus-minutes" type="number" min="1" max="120" value="25"></label><label class="field" for="break-minutes">Break minutes<input id="break-minutes" type="number" min="1" max="60" value="5"></label></div>
+      </section>
       <label class="field">For interleaving: topics to rotate (optional, comma-separated)<input id="rotation-topics" maxlength="300" placeholder="e.g. Fractions, geometry, algebra"></label><label class="field">Rotate every (minutes)<input id="rotation-minutes" type="number" min="1" max="120" value="10"></label><p class="muted">Stop whenever you need to; there is no penalty.</p>`}
     <div class="flex"><button class="button quiet" data-later>${isSignup ? "Maybe later" : "Not sure yet"}</button><button class="button" data-save>${isSignup ? "Save preferences" : "Start studying"}</button></div>`);
   dialog.querySelectorAll("[data-method]").forEach(button => button.addEventListener("click", () => {
-    if (isSignup) button.classList.toggle("selected");
+    if (isSignup) {
+      button.classList.toggle("selected");
+      button.setAttribute("aria-pressed", String(button.classList.contains("selected")));
+    }
     else {
-      dialog.querySelectorAll("[data-method]").forEach(item => item.classList.remove("selected"));
+      dialog.querySelectorAll("[data-method]").forEach(item => {
+        item.classList.remove("selected");
+        item.setAttribute("aria-pressed", "false");
+      });
       button.classList.add("selected");
+      button.setAttribute("aria-pressed", "true");
     }
   }));
   const subjectSelect = dialog.querySelector("#session-subject");
@@ -1175,10 +1288,11 @@ function startSession(subjectId, method, timer) {
   startedAt = Date.now();
   let lastPhase = "focus";
   let lastStretchCycle = -1;
-  const dialog = openDialog("Your study session", `<p><strong>${escapeHtml(subjectById(subjectId)?.name || "Study session")}</strong> · ${escapeHtml(method)}</p><div id="session-clock" style="margin:22px 0;text-align:center;font:36px Georgia,serif">00:00</div>${timer.focus ? `<p id="timer-phase" class="recommend">Focus for up to ${timer.focus} minutes, then rest for ${timer.breakMinutes} minutes. You can finish early.</p><p id="break-excerpt" class="note hidden"></p>` : ""}${timer.topics.length ? `<p id="rotation-topic" class="recommend"></p>` : ""}<div class="field"><label for="session-reflection">A note for future you (optional)</label><textarea id="session-reflection" rows="3" placeholder="After today's session, I need to review..."></textarea></div><div class="flex"><button class="button secondary" data-end-session>Wrap Up &amp; Save Progress</button><button class="button quiet" data-cancel-session>Cancel session</button></div>`);
+  const dialog = openDialog("Your study session", `<p class="session-subject"><strong>${escapeHtml(subjectById(subjectId)?.name || "Study session")}</strong><span>${escapeHtml(method)}</span></p><section id="session-timer-card" class="session-timer-card" data-phase="focus"><div class="session-scene" aria-hidden="true"><span class="session-leaf">🌿</span><span class="session-cup">☕</span></div><div class="session-timer-copy"><p id="timer-phase" class="timer-phase" role="status">${timer.focus ? "A little focus time" : "Open-ended focus"}</p><div id="session-timer-ring" class="session-timer-ring"><span id="session-clock">00:00</span></div><p class="timer-caption">${timer.focus ? `${timer.focus} min focus · ${timer.breakMinutes} min break` : "Go at your own pace"}</p></div></section>${timer.focus ? `<p class="muted timer-gentle-note">Your rhythm will move between focus and rest. You can finish early.</p><p id="break-excerpt" class="note hidden"></p>` : ""}${timer.topics.length ? `<p id="rotation-topic" class="recommend"></p>` : ""}<div class="field"><label for="session-reflection">A note for future you (optional)</label><textarea id="session-reflection" rows="3" placeholder="After today's session, I need to review..."></textarea></div><div class="flex"><button class="button secondary" data-end-session>Wrap Up &amp; Save Progress</button><button class="button quiet" data-cancel-session>Cancel session</button></div>`, "session-dialog");
   const updateClock = () => {
     const seconds = Math.floor((Date.now() - startedAt) / 1000);
     const clock = dialog.querySelector("#session-clock");
+    const timerCard = dialog.querySelector("#session-timer-card");
     let displaySeconds = seconds;
     if (timer.focus) {
       const focusSeconds = timer.focus * 60;
@@ -1186,12 +1300,16 @@ function startSession(subjectId, method, timer) {
       const inCycle = seconds % cycleSeconds;
       const phase = inCycle < focusSeconds ? "focus" : "break";
       const cycle = Math.floor(seconds / cycleSeconds);
+      const phaseElapsed = phase === "focus" ? inCycle : inCycle - focusSeconds;
+      const phaseDuration = phase === "focus" ? focusSeconds : timer.breakMinutes * 60;
       if (timer.focus > 60 && phase === "focus" && inCycle >= focusSeconds / 2 && cycle !== lastStretchCycle) {
         lastStretchCycle = cycle;
         notify("Halfway through this focus period. A gentle stretch may feel good.");
       }
       displaySeconds = phase === "focus" ? focusSeconds - inCycle : cycleSeconds - inCycle;
-      dialog.querySelector("#timer-phase").textContent = phase === "focus" ? "Focus time. You can finish whenever you like." : "Break time. You can finish whenever you like.";
+      timerCard.dataset.phase = phase;
+      dialog.querySelector("#timer-phase").textContent = phase === "focus" ? "A little focus time" : "Time to rest";
+      dialog.querySelector("#session-timer-ring").style.setProperty("--timer-progress", `${Math.round((phaseElapsed / phaseDuration) * 100)}%`);
       document.getElementById("excerpt-card").classList.toggle("break-highlight", phase === "break");
       const passage = dialog.querySelector("#break-excerpt");
       passage.classList.toggle("hidden", phase !== "break");
@@ -1202,6 +1320,7 @@ function startSession(subjectId, method, timer) {
       }
     }
     if (clock) clock.textContent = `${String(Math.floor(displaySeconds / 60)).padStart(2, "0")}:${String(displaySeconds % 60).padStart(2, "0")}`;
+    if (!timer.focus) dialog.querySelector("#session-timer-ring").style.setProperty("--timer-progress", `${Math.round((seconds % 3600) / 36)}%`);
     if (timer.topics.length) dialog.querySelector("#rotation-topic").textContent = `Topic: ${timer.topics[Math.floor(seconds / (timer.rotationMinutes * 60)) % timer.topics.length]}`;
   };
   updateClock();
