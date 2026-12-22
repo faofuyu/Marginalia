@@ -8,33 +8,32 @@
   <link rel="icon" href="book-icon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Henny+Penny&family=Roboto+Mono:wght@400;500&family=Special+Elite&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div id="auth-screen" class="auth-screen">
     <form id="auth-form" class="auth-card" onsubmit="return false">
-      <div class="brand-mark"><img src="book-icon.svg" alt=""></div>
-      <p class="eyebrow">A quiet place to grow</p>
-      <h1>Welcome to Marginalia</h1>
-      <p class="muted">Make a little room for what you're learning. Guest work stays in this browser.</p>
+      <h1>Marginalia</h1>
+      <p class="auth-tagline">A gentler way to study, built for rest minds.</p>
       <div class="auth-tabs" role="group" aria-label="Account action">
         <button class="button secondary auth-tab active" type="button" data-auth-mode="signin">Sign in</button>
-        <button class="button secondary auth-tab" type="button" data-auth-mode="signup">Create account</button>
+        <span class="auth-divider" aria-hidden="true"></span>
+        <button class="button secondary auth-tab" type="button" data-auth-mode="signup">Sign up</button>
       </div>
       <div id="signup-fields" class="hidden">
-        <label for="student-name">Display name</label>
-        <input id="student-name" name="name" autocomplete="name" placeholder="Choose a display name" maxlength="40" minlength="2">
-        <label for="student-username">Username</label>
-        <input id="student-username" name="username" autocomplete="username" placeholder="Choose a username" maxlength="24" pattern="[A-Za-z0-9_]{3,24}">
-        <small class="muted">Choose a unique username: 3–24 letters, numbers, or underscores. Sign in with your email and password.</small>
+        <label for="student-name">Display name <span>(can be changed)</span></label>
+        <input id="student-name" name="name" autocomplete="name" maxlength="40" minlength="2">
+        <label for="student-username">User name</label>
+        <input id="student-username" name="username" autocomplete="username" maxlength="24" pattern="[A-Za-z0-9_]{3,24}">
+        <small class="auth-username-hint">Choose a unique username: 3–24 letters,<br>numbers, or underscores.</small>
       </div>
       <label for="student-email">Email</label>
-      <input id="student-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required maxlength="254">
+      <input id="student-email" name="email" type="email" autocomplete="email" required maxlength="254">
       <label for="student-password">Password</label>
-      <input id="student-password" name="password" type="password" autocomplete="current-password" placeholder="At least 8 characters" required minlength="8">
-      <button id="auth-submit" class="button primary wide" type="submit" disabled>Sign in</button>
-      <button id="guest-button" class="button secondary" type="button">Try Without an Account (Guest Preview)</button>
+      <input id="student-password" name="password" type="password" autocomplete="current-password" required minlength="8">
+      <button id="auth-submit" class="auth-submit" type="submit" disabled>Sign in</button>
+      <button id="guest-button" class="auth-guest" type="button">Try Without an Account</button>
       <p id="auth-message" class="auth-message" role="status" aria-live="polite"></p>
       <noscript>JavaScript is required for sign-in and guest preview. Your information will not be submitted without it.</noscript>
       <small id="auth-setup-hint" class="muted hidden">Authentication is not configured yet. See the Supabase setup instructions in the repository README.</small>
