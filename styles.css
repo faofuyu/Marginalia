@@ -205,10 +205,10 @@ dialog::backdrop { background: #2f292466; }
   white-space: nowrap;
 }
 .auth-tagline {
-  margin: -12px 0 20px;
-  text-align: right;
+  margin: -4px 0 18px;
+  text-align: center;
   color: #59090a;
-  font: 500 8px/1.2 Georgia,serif;
+  font: 400 14px/1.35 "Henny Penny",cursive;
 }
 .auth-tabs {
   display: grid;
