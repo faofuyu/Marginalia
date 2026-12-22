@@ -8,6 +8,11 @@ if (Boolean(supabaseUrl) !== Boolean(supabaseAnonKey)) throw new Error("Set both
 
 const outputDirectory = resolve("dist");
 await mkdir(outputDirectory, { recursive: true });
+await mkdir(resolve(outputDirectory, "fonts"), { recursive: true });
+await copyFile(
+  "node_modules/@fontsource/henny-penny/files/henny-penny-latin-400-normal.woff2",
+  resolve(outputDirectory, "fonts/henny-penny-latin-400-normal.woff2")
+);
 
 for (const file of [
   "index.html",

@@ -847,9 +847,9 @@ async function openSyncOptions() {
 
 function renderAboutMission() {
   return `<div class="about-mission">
-    <p>For years, I tried countless study methods and websites, but many of them fell short. Some lacked structure, others prioritized completion over comprehension, and nearly all of them relied on a one-size-fits-all-approach. As I constantly watched my classmates struggle with burn out and fight through exhaustion to continue a study session, I realized one thing: traditional study culture isn’t built for the students who are experiencing burn out or are overwhelmed.</p>
-    <p>So, I created Marginalia as part of my mission to advocate for mental health in education, proving that academic success shouldn’t come at the cost of a student’s well-being. By combining evidence-based study techniques with flexible, low-pressure pacing, Marginalia is designed to help students protect their energy, enjoy learning, and succeed on their own terms—completely for free!</p>
-    <p>-Built by a student, for students.</p>
+    <p>For years, I tried countless study methods and websites, but many of them fell short. Some lacked structure, others prioritized completion over comprehension, and nearly all of them relied on a one-size-fits-all approach. As I constantly watched my classmates struggle with burnout, spent time helping them work through tough homework, and heard too many of them give up because they believed "studying was never for them," I realized one thing: traditional study culture isn’t built for students who are overwhelmed.</p>
+    <p>So, I created Marginalia to scale that same supportive, step-by-step help and advocate for mental health in education—proving that academic success shouldn’t come at the cost of a student’s well-being. By combining evidence-based study techniques with flexible, low-pressure pacing, Marginalia is designed to help students protect their energy, enjoy learning, and succeed on their own terms—completely for free.</p>
+    <p>-Build by a student, for students.</p>
   </div>`;
 }
 
@@ -1871,10 +1871,11 @@ function setAuthMode(mode) {
   const isSignup = mode === "signup";
   const fields = document.getElementById("signup-fields");
   fields.classList.toggle("hidden", !isSignup);
+  document.getElementById("auth-form").classList.toggle("signup-mode", isSignup);
   document.getElementById("student-name").required = isSignup;
   document.getElementById("student-username").required = isSignup;
   document.getElementById("student-password").autocomplete = isSignup ? "new-password" : "current-password";
-  document.getElementById("auth-submit").textContent = isSignup ? "Create account" : "Sign in";
+  document.getElementById("auth-submit").textContent = isSignup ? "Sign up" : "Sign in";
   document.querySelectorAll("[data-auth-mode]").forEach(button => button.classList.toggle("active", button.dataset.authMode === mode));
   showAuthMessage("");
 }
