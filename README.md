@@ -70,6 +70,7 @@ This update removes the unused external-classroom connector from the codebase. I
 - Optional well-being check-ins and study-method preferences
 - Subject books, formatted notes, highlights, margin/sticky notes, and lined/grid/dotted pages
 - Dashboard banner image upload (resized for browser storage) and editable subject covers
+- Dashboard widget wall with a required Quiet Hours Slip and optional, reorderable calendar, photo frame, reminders, session stamps, vocabulary, inspiration, and sounds. Calendar reminders also appear in the desk bell; widget preferences and photos use the existing library storage and sync.
 - Editable vision board with text boxes, font choices, image upload, and a Canva link
 - Study session timer, optional Pomodoro, reflections, a flippable checkout card, and a searchable/exportable session history
 - Ambient rain/fire sounds generated in the browser
