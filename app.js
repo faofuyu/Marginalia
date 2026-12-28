@@ -195,6 +195,50 @@ function localDateKey(year, month, day) {
   return `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
+function todayKey(date = new Date()) {
+  return localDateKey(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+function recordDay(record) {
+  return record.dayKey || reminderDateKey(record.date) || `legacy:${record.date || "Date not recorded"}`;
+}
+
+function dailySlips(sessions, reflections) {
+  const days = new Map();
+  const getDay = record => {
+    const key = recordDay(record);
+    if (!days.has(key)) days.set(key, { key, label: record.date || "Date not recorded", sessions: [], reflections: [] });
+    return days.get(key);
+  };
+  sessions.forEach(session => getDay(session).sessions.push(session));
+  reflections.forEach(reflection => getDay(reflection).reflections.push(reflection));
+  for (const day of days.values()) {
+    day.sessions.forEach(session => {
+      if (session.reflection && !day.reflections.some(note => note.text === session.reflection && note.subject === (session.subjectName || "Study session"))) {
+        day.reflections.push({ subject: session.subjectName || "Study session", text: session.reflection, date: session.date });
+      }
+    });
+  }
+  return [...days.values()].sort((a, b) => b.key.localeCompare(a.key));
+}
+
+let displayedDay = todayKey();
+let dayRolloverTimer;
+function refreshDailySlips() {
+  const now = new Date();
+  const key = todayKey(now);
+  if (key !== displayedDay) {
+    displayedDay = key;
+    if (activeAuthUser) {
+      document.getElementById("today-label").textContent = dateLabel(now);
+      if (!activeSubjectId && (activeView === "library" || activeView === "checkout")) render();
+    }
+  }
+  clearTimeout(dayRolloverTimer);
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  dayRolloverTimer = setTimeout(refreshDailySlips, Math.max(100, midnight - now + 100));
+}
+
 function currentExcerpt() { return EXCERPTS[excerptIndex]; }
 function showExcerpt() { document.getElementById("daily-excerpt").textContent = currentExcerpt(); }
 
@@ -566,22 +610,25 @@ function renderWidgetWall() {
   return `<section class="stack widget-wall" aria-label="Dashboard widget wall"><details class="card pad widget-editor"><summary>Edit widget wall</summary><p class="muted">Choose widgets and use the arrows to arrange them. The Quiet Hours Slip always stays on your wall.</p>${controls}</details>${wall.order.filter(id => !wall.hidden.includes(id)).map(id => `<div data-widget="${id}">${widgets[id]()}</div>`).join("")}</section>`;
 }
 
-function renderCheckoutFace() {
-  const last = recentSessions(5);
-  const rows = last.map(session => `<div class="table-row"><span>${escapeHtml(subjectById(session.subjectId)?.name || session.subjectName || "Study session")}</span><span>${escapeHtml(session.durationText)}</span></div>`).join("");
+function renderCheckoutFace(day = null) {
+  const isToday = !day;
+  const current = day || dailySlips(state.sessions, state.reflections).find(item => item.key === todayKey()) || { sessions: [], reflections: [], label: new Date().toLocaleDateString() };
+  const rows = current.sessions.slice().reverse().map(session => `<div class="table-row"><span>${escapeHtml(subjectById(session.subjectId)?.name || session.subjectName || "Study session")}</span><span>${escapeHtml(session.durationText || `${session.duration || 0} min`)}</span></div>`).join("");
   const most = mostUsedMethod();
-  return `<section class="checkout" id="checkout-card"><div class="checkout-inner">
+  return `<section class="checkout"${isToday ? ` id="checkout-card"` : ""}><div class="checkout-inner">
     <div class="checkout-face checkout-front">
-      <h2 class="checkout-title">Quiet Hours Slip</h2><div class="table-head"><span>Subject</span><span>Time</span></div>
+      <h2 class="checkout-title">Quiet Hours Slip</h2><p class="checkout-date">${escapeHtml(current.label)}</p><div class="table-head"><span>Subject</span><span>Time</span></div>
+      <div class="checkout-entries">
       ${rows || `<div class="table-row"><span>No sessions yet</span><span>Start studying!</span></div>`}
-      ${Array.from({ length: Math.max(0, 5 - last.length) }, () => `<div class="table-row"><span></span><span></span></div>`).join("")}
-      <div class="most-used"><strong>Most used study method</strong><br><small>${escapeHtml(most[0])}${most[1] ? ` · ${most[1]} sessions` : ""}</small></div>
+      ${Array.from({ length: Math.max(0, 3 - current.sessions.length) }, () => `<div class="table-row"><span></span><span></span></div>`).join("")}</div>
+      ${isToday ? `<div class="most-used"><strong>Most used study method</strong><br><small>${escapeHtml(most[0])}${most[1] ? ` · ${most[1]} sessions` : ""}</small></div>` : ""}
       <button class="button secondary small flip-control" data-action="flip-checkout">Flip card ↻</button>
     </div>
-    <div class="checkout-face checkout-back">
+    <div class="checkout-face checkout-back" inert>
       <h2 class="checkout-title">Notes to my future self</h2>
-      ${state.reflections.slice(-3).reverse().map(note => `<div class="note"><strong>${escapeHtml(note.subject)} · ${escapeHtml(note.date)}</strong><br>${escapeHtml(note.text)}</div>`).join("") || `<p class="muted">Your session reflections will appear here.</p>`}
-      <button class="button quiet small" data-action="add-reflection">＋ Add a reflection</button>
+      <p class="checkout-date">${escapeHtml(current.label)}</p><div class="checkout-notes">
+      ${current.reflections.slice().reverse().map(note => `<div class="note"><strong>${escapeHtml(note.subject)} · ${escapeHtml(note.date)}</strong><br>${escapeHtml(note.text)}</div>`).join("") || `<p class="muted">Your session reflections will appear here.</p>`}</div>
+      ${isToday ? `<button class="button quiet small" data-action="add-reflection">＋ Add a reflection</button>` : ""}
       <button class="button secondary small flip-control" data-action="flip-checkout">Flip card ↻</button>
     </div>
   </div></section>`;
@@ -589,13 +636,16 @@ function renderCheckoutFace() {
 
 function renderCheckoutHistory() {
   const sessions = state.sessions.slice().reverse();
+  const archive = dailySlips(state.sessions, state.reflections).filter(day => day.key !== todayKey());
   const totalMinutes = state.sessions.reduce((total, session) => total + (Number(session.duration) || 0), 0);
   const filter = `<label class="field">Filter by subject <select id="session-filter"><option value="">All subjects</option>${state.subjects.map(subject => `<option value="${escapeHtml(subject.id)}">${escapeHtml(subject.name)}</option>`).join("")}</select></label>`;
   const rows = sessions.map(session => `<article class="card pad session-history-item" data-subject="${escapeHtml(session.subjectId || "")}">
     <div class="section-head"><div><h3>${escapeHtml(subjectById(session.subjectId)?.name || session.subjectName || "Study session")}</h3><span class="muted">${escapeHtml(session.date || "Date not recorded")} · ${escapeHtml(session.methods?.length ? session.methods.join(" · ") : session.method || "Independent study")}</span></div><strong>${escapeHtml(session.durationText || `${session.duration || 0} min`)}</strong></div>
     ${session.reflection ? `<div class="note">${escapeHtml(session.reflection)}</div>` : ""}
   </article>`).join("");
-  return `<section class="card pad"><div class="section-head"><div><h2>Your Quiet Hours Slip</h2><p class="muted">Every finished study session appears here. Check the sync status above for account backup.</p></div><button class="button secondary small" data-action="export-sessions">Download history</button></div>
+  return `<section class="card pad"><div class="section-head"><div><h2>Checkout Cards</h2><p class="muted">Your previous days are saved here. Flip a slip to see your notes. Today's slip is on your dashboard.</p></div><button class="button secondary small" data-action="export-sessions">Download history</button></div>
+    <div class="checkout-archive">${archive.length ? archive.map(day => renderCheckoutFace(day)).join("") : `<p class="muted">Your past daily slips will appear here.</p>`}</div>
+    <h3>All study sessions</h3>
     <div class="chips" style="margin-bottom:16px"><span class="chip">${sessions.length} cumulative ink stamps</span><span class="chip">${totalMinutes} total minutes</span><span class="chip">Most used: ${escapeHtml(mostUsedMethod()[0])}</span></div>
     ${filter}
     <div id="session-history">${rows || `<p class="muted">No study sessions yet. Start a session from My Library and your checkout slip will fill in here.</p>`}</div>
@@ -1595,9 +1645,11 @@ function startSession(subjectId, method, timer) {
     const duration = Math.max(1, Math.round(focusSeconds / 60));
     const reflection = dialog.querySelector("#session-reflection").value.trim();
     const subject = subjectById(subjectId);
-    state.sessions.push({ subjectId, subjectName: subject?.name || "Study session", method, methods, rotationSubjects, duration, durationText: `${duration} min`, date: new Date().toLocaleDateString(), reflection });
+    const now = new Date();
+    const dayKey = todayKey(now);
+    state.sessions.push({ subjectId, subjectName: subject?.name || "Study session", method, methods, rotationSubjects, duration, durationText: `${duration} min`, date: now.toLocaleDateString(), dayKey, reflection });
     if (state.sessions.length % 10 === 0) state.pendingRewards = (state.pendingRewards || 0) + 1;
-    if (reflection) state.reflections.push({ subject: subject?.name || "Study session", text: reflection, date: new Date().toLocaleDateString() });
+    if (reflection) state.reflections.push({ subject: subject?.name || "Study session", text: reflection, date: now.toLocaleDateString(), dayKey });
     save();
     dialog.close();
     cleanupSession();
@@ -1938,7 +1990,13 @@ function bindPageEvents() {
     if (action === "add-pennant") openPennantForm();
     if (action === "archive-year") openArchiveForm();
     if (action === "choose-reward") openRewardPicker();
-    if (action === "flip-checkout") document.getElementById("checkout-card")?.classList.toggle("flipped");
+    if (action === "flip-checkout") {
+      const card = button.closest(".checkout");
+      const flipped = card.classList.toggle("flipped");
+      card.querySelector(".checkout-front").inert = flipped;
+      card.querySelector(".checkout-back").inert = !flipped;
+      card.querySelector(flipped ? ".checkout-back .flip-control" : ".checkout-front .flip-control").focus();
+    }
     if (action === "add-reflection") openReflectionForm();
     if (action === "calendar-previous" || action === "calendar-next") {
       widgetCalendarOffset += action === "calendar-previous" ? -1 : 1;
@@ -2130,7 +2188,8 @@ function openReflectionForm() {
   dialog.querySelector("#reflection-form").addEventListener("submit", event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    state.reflections.push({ subject: data.get("subject").trim(), text: data.get("text").trim(), date: new Date().toLocaleDateString() });
+    const now = new Date();
+    state.reflections.push({ subject: data.get("subject").trim(), text: data.get("text").trim(), date: now.toLocaleDateString(), dayKey: todayKey(now) });
     save(); dialog.close(); render();
   });
 }
@@ -2496,3 +2555,5 @@ showExcerpt();
 setAuthMode("signin");
 initializeAuth();
 setInterval(checkDailyReminder, 30000);
+refreshDailySlips();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshDailySlips(); });

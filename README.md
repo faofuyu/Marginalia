@@ -73,6 +73,7 @@ This update removes the unused external-classroom connector from the codebase. I
 - Dashboard widget wall with a required Quiet Hours Slip and optional, reorderable calendar, photo frame, reminders, session stamps, vocabulary, inspiration, and sounds. Calendar reminders also appear in the desk bell; widget preferences and photos use the existing library storage and sync.
 - Editable vision board with text boxes, font choices, image upload, and a Canva link
 - Study session timer, optional Pomodoro, reflections, a flippable checkout card, and a searchable/exportable session history
+- The dashboard's Quiet Hours Slip resets at local midnight; past days and their reflections remain available as flippable Checkout Cards. Existing history is retained, including records with an unrecognized older date format.
 - Ambient rain/fire sounds generated in the browser
 - Personal study room setup with a local session launch and session history
 - Postcard-style notification browser, manual reminders, and `.ics` calendar import
