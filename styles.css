@@ -651,9 +651,9 @@ dialog { border: 0; border-top: 8px solid #65311e; border-radius: 0; background:
 .study-timer-ledge { height: 12px; background: #65311e; }
 .study-timer-clock { padding: 6px 0; color: #68231f; font: 700 34px "Roboto Mono",monospace; }
 [data-theme="dusk"] .carousel-arrow, [data-theme="dusk"] .text-button { color: #f0d7b7; }
-[data-theme="dusk"] .carousel-card { color: #fff5ec; background: #55301f; }
-[data-theme="dusk"] .carousel-card h3, [data-theme="dusk"] .carousel-icon { color: #fff5ec; }
-[data-theme="dusk"] .method-extra[open] { background: #75412d; }
+[data-theme="dusk"] .carousel-card { color: #68231f; background: repeating-linear-gradient(100deg,#eee2d0 0 3px,#e6d8c3 4px 5px); }
+[data-theme="dusk"] .carousel-card h3, [data-theme="dusk"] .carousel-icon { color: #68231f; }
+[data-theme="dusk"] .method-extra[open] { background: #dfc5aa; }
 [data-theme="dusk"] .setup-method, [data-theme="dusk"] .mood-options .chip { color: #fff5ec; background: #75412d; }
 [data-theme="dusk"] .setup-method.selected, [data-theme="dusk"] .mood-options .chip.selected { background: #9c6245; box-shadow: inset 0 0 0 2px #f0d7b7; }
 [data-theme="dusk"] .pace-panel { color: #fff5ec; background: #75412d; }
