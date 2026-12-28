@@ -503,7 +503,7 @@ function renderCheckoutHistory() {
   const totalMinutes = state.sessions.reduce((total, session) => total + (Number(session.duration) || 0), 0);
   const filter = `<label class="field">Filter by subject <select id="session-filter"><option value="">All subjects</option>${state.subjects.map(subject => `<option value="${escapeHtml(subject.id)}">${escapeHtml(subject.name)}</option>`).join("")}</select></label>`;
   const rows = sessions.map(session => `<article class="card pad session-history-item" data-subject="${escapeHtml(session.subjectId || "")}">
-    <div class="section-head"><div><h3>${escapeHtml(subjectById(session.subjectId)?.name || session.subjectName || "Study session")}</h3><span class="muted">${escapeHtml(session.date || "Date not recorded")} · ${escapeHtml(session.method || "Independent study")}</span></div><strong>${escapeHtml(session.durationText || `${session.duration || 0} min`)}</strong></div>
+    <div class="section-head"><div><h3>${escapeHtml(subjectById(session.subjectId)?.name || session.subjectName || "Study session")}</h3><span class="muted">${escapeHtml(session.date || "Date not recorded")} · ${escapeHtml(session.methods?.length ? session.methods.join(" · ") : session.method || "Independent study")}</span></div><strong>${escapeHtml(session.durationText || `${session.duration || 0} min`)}</strong></div>
     ${session.reflection ? `<div class="note">${escapeHtml(session.reflection)}</div>` : ""}
   </article>`).join("");
   return `<section class="card pad"><div class="section-head"><div><h2>Your Quiet Hours Slip</h2><p class="muted">Every finished study session appears here. Check the sync status above for account backup.</p></div><button class="button secondary small" data-action="export-sessions">Download history</button></div>
@@ -1185,20 +1185,25 @@ async function updateAccountPassword(event) {
 
 function getUnreadCount() { return Math.min(9, state.assignments.length); }
 
-function openDialog(title, body, className = "") {
-  const dialog = document.getElementById("modal");
+function openDialog(title, body, className = "", { dialog = document.getElementById("modal"), modal = true } = {}) {
   dialog.className = className;
   dialog.innerHTML = `<div class="dialog-head"><h2>${escapeHtml(title)}</h2><button class="button quiet small" data-close-dialog aria-label="Close dialog">✕</button></div>${body}`;
-  dialog.showModal();
+  if (modal) dialog.showModal(); else dialog.show();
   dialog.querySelectorAll("[data-close-dialog]").forEach(button => button.addEventListener("click", () => dialog.close()));
   return dialog;
 }
 
 function openCheckin(after = null, defaultSubjectId = "") {
-  const dialog = openDialog("A little check-in 🌿", `<p>How much capacity do you have today? Every choice counts equally.</p><div class="chips mood-options" style="margin:15px 0"><button class="chip" data-pace="10:5">Low Energy / Overwhelmed · Gentle Warmup</button><button class="chip" data-pace="25:5">Steady · Classic Rhythm</button><button class="chip" data-pace="45:10">Locked In · Deep Dive</button><button class="chip" data-pace="open">Open-Ended · Pressure-Free</button></div><div class="flex"><button class="button quiet" data-skip>Skip for now</button><button class="button" data-continue>Continue</button></div>`);
+  if (after === "methods" && sessionTimer !== null) {
+    notify("You already have a study session running. Wrap it up or cancel it first.");
+    document.querySelector(".study-timer-dialog")?.focus();
+    return;
+  }
+  const dialog = openDialog("Pre-Study Check-In ✉", `<p class="checkin-reminder">Remember: Don't force too much on yourself.</p><div class="mood-options"><button class="chip" data-pace="10:3" aria-pressed="false">Overwhelmed · Gentle Warmup</button><button class="chip" data-pace="25:5" aria-pressed="false">Steady · Classic Rhythm</button><button class="chip" data-pace="50:10" aria-pressed="false">Ready · Deep Dive</button><button class="chip" data-pace="open" aria-pressed="false">Locked In · Open-Ended</button></div><div class="flex"><button class="button quiet" data-skip>Not sure. (You can change this)</button><button class="button" data-continue>Continue</button></div>`, "checkin-dialog");
   dialog.querySelectorAll(".mood-options .chip").forEach(chip => chip.addEventListener("click", () => {
-    dialog.querySelectorAll(".mood-options .chip").forEach(option => option.classList.remove("selected"));
+    dialog.querySelectorAll(".mood-options .chip").forEach(option => { option.classList.remove("selected"); option.setAttribute("aria-pressed", "false"); });
     chip.classList.add("selected");
+    chip.setAttribute("aria-pressed", "true");
   }));
   const proceed = () => {
     const suggestedPace = dialog.querySelector("[data-pace].selected")?.dataset.pace || "open";
@@ -1210,121 +1215,271 @@ function openCheckin(after = null, defaultSubjectId = "") {
   dialog.querySelector("[data-continue]").addEventListener("click", proceed);
 }
 
-function openMethodPicker(mode = "signup", defaultSubjectId = "", suggestedPace = "open") {
-  const isSignup = mode === "signup";
-  const selected = isSignup ? state.selectedMethods : [];
-  const dialog = openDialog(isSignup ? "How do you usually like to study?" : "How would you like to study today?", `
-    <p>${isSignup ? "Choose any methods you enjoy. You can change these preferences anytime." : "Choose one method to try, or pick a Pomodoro timer for this session."}</p>
-    <details><summary>Why this works</summary><p class="muted">Retrieval, explanation, spacing, and mixing related topics can help learning. Choose what fits your energy today.</p></details>
-    <div class="method-choices">${METHODS.map(method => {
-      const [icon, detail] = METHOD_DETAILS[method];
-      return `<button class="method-card ${selected.includes(method) ? "selected" : ""}" data-method="${escapeHtml(method)}" aria-pressed="${selected.includes(method)}"><span class="method-icon" aria-hidden="true">${icon}</span><span class="method-name">${escapeHtml(method)}</span><span class="method-detail">${escapeHtml(detail)}</span></button>`;
-    }).join("")}</div>
-    ${isSignup ? "" : `<div class="field"><label for="session-subject">Subject</label><select id="session-subject">${state.subjects.map(subject => `<option value="${escapeHtml(subject.id)}" ${defaultSubjectId === subject.id ? "selected" : ""}>${escapeHtml(subject.name)}</option>`).join("") || `<option value="">Add a subject first</option>`}</select></div><div id="method-recommendation" class="recommend"><strong>✦ What's recommended for the subjects you're taking</strong><span></span></div>
-      <section class="session-plan"><div class="section-head"><h3>Set your session pace</h3><span class="pace-recommendation">A gentle starting point</span></div><p class="muted">Pick a rhythm that feels right. You can stop or take a break whenever you need.</p>
-        <label class="field" for="timer-preset">Study and break rhythm<select id="timer-preset"><option value="open" ${suggestedPace === "open" ? "selected" : ""}>Pressure-Free · Open-ended stopwatch</option><option value="10:5" ${suggestedPace === "10:5" ? "selected" : ""}>Gentle Warmup · 10 min focus / 5 min break</option><option value="25:5" ${suggestedPace === "25:5" ? "selected" : ""}>Classic Rhythm · 25 / 5</option><option value="45:10" ${suggestedPace === "45:10" ? "selected" : ""}>Deep Dive · 45 / 10</option><option value="custom">Custom Pace</option></select></label>
-        <div id="timer-custom" class="timer-custom-grid hidden"><label class="field" for="focus-minutes">Focus minutes<input id="focus-minutes" type="number" min="1" max="120" value="25"></label><label class="field" for="break-minutes">Break minutes<input id="break-minutes" type="number" min="1" max="60" value="5"></label></div>
-      </section>
-      <label class="field">For interleaving: topics to rotate (optional, comma-separated)<input id="rotation-topics" maxlength="300" placeholder="e.g. Fractions, geometry, algebra"></label><label class="field">Rotate every (minutes)<input id="rotation-minutes" type="number" min="1" max="120" value="10"></label><p class="muted">Stop whenever you need to; there is no penalty.</p>`}
-    <div class="flex"><button class="button quiet" data-later>${isSignup ? "Maybe later" : "Not sure yet"}</button><button class="button" data-save>${isSignup ? "Save preferences" : "Start studying"}</button></div>`);
-  dialog.querySelectorAll("[data-method]").forEach(button => button.addEventListener("click", () => {
-    if (isSignup) {
-      button.classList.toggle("selected");
-      button.setAttribute("aria-pressed", String(button.classList.contains("selected")));
+const SESSION_METHOD_INFO = {
+  "Feynman": ["Explain an idea in simple language, as if you were teaching it to someone else. Find the gaps, review, and try again.", "Useful for conceptual subjects such as physics, math, chemistry, economics, computer science, and history."],
+  "Active recall": ["Practice pulling information from memory before checking your notes.", "Useful across subjects, especially content-heavy courses such as biology, history, and languages."],
+  "Spaced repetition": ["Revisit information at increasing intervals instead of reviewing everything at once.", "Helpful for vocabulary, facts, and foundational rules you want to retain over time."],
+  "Interleaving": ["Mix related topics or subjects during a session rather than finishing one before starting another.", "Try it with mathematics, science, languages, and other subjects with related problem types."],
+  "Mind maps / graphic organizers": ["Draw connections between ideas using shapes, lines, and labels to see the bigger picture.", "Helpful for relationships and systems in history, literature, biology, and psychology."],
+  "Chunking": ["Break a large amount of information into smaller, meaningful groups.", "Useful for dense details, clear patterns, or step-by-step processes."],
+  "Independent study": ["Read, take notes, or complete assignments at your own pace without a prescribed method.", ""]
+};
+const SESSION_METHOD_ART = {
+  "Feynman": '<circle cx="48" cy="24" r="13"/><path d="M24 50c2-13 12-19 24-19s22 6 24 19M18 53h60v10H18zM24 63h48l-4 24H28z"/>',
+  "Active recall": '<rect x="12" y="12" width="48" height="52" rx="4"/><path d="m20 25 4 4 7-8M36 25h16M20 40l4 4 7-8M36 40h16M20 54h10M36 54h12M60 42c17 0 25 12 25 25l5 8H77v13H55V69"/>',
+  "Spaced repetition": '<rect x="12" y="20" width="72" height="68" rx="6"/><path d="M12 37h72M28 12v16M48 12v16M68 12v16M29 52h12v10H29zM52 52h12v10H52zM28 76h35l-5-5m5 5-5 5"/>',
+  "Interleaving": '<path d="M10 22c14-4 27-1 38 7v57c-11-8-24-11-38-7zM86 22c-14-4-27-1-38 7v57c11-8 24-11 38-7zM58 42h18M58 51h18M58 60h14M21 36h17M21 45h17M21 54h14"/>',
+  "Mind maps / graphic organizers": '<circle cx="48" cy="48" r="16"/><circle cx="48" cy="9" r="6"/><circle cx="87" cy="48" r="6"/><circle cx="48" cy="87" r="6"/><circle cx="9" cy="48" r="6"/><path d="M48 15v17M64 48h17M48 64v17M15 48h17M34 34 22 22M62 34l12-12M34 62 22 74M62 62l12 12"/>',
+  "Chunking": '<rect x="12" y="22" width="36" height="52" rx="3"/><path d="M21 36h18M21 47h18M21 58h14M48 48h13M61 27v42M61 27h10M61 48h10M61 69h10"/><rect x="71" y="17" width="16" height="20" rx="2"/><rect x="71" y="38" width="16" height="20" rx="2"/><rect x="71" y="59" width="16" height="20" rx="2"/>',
+  "Independent study": '<path d="M12 20c14-4 25-2 36 6v60c-11-8-22-10-36-6zM84 20c-14-4-25-2-36 6v60c11-8 22-10 36-6zM21 36h17M21 46h17M58 36h17M58 46h17"/>'
+};
+
+function openSessionMethodCarousel(defaultSubjectId, suggestedPace) {
+  let index = 0;
+  const rotationSubjects = new Set(defaultSubjectId ? [defaultSubjectId] : []);
+  const dialog = openDialog("How would you like to study?", `
+    <div class="method-carousel" aria-label="Study methods">
+      <button type="button" class="carousel-arrow" data-previous aria-label="Previous study method">◀</button>
+      <div class="carousel-stage"><article class="carousel-card" aria-live="polite"></article></div>
+      <button type="button" class="carousel-arrow" data-next aria-label="Next study method">▶</button>
+    </div>
+    <div class="carousel-actions"><button type="button" class="button" data-continue>Continue</button></div>`, "method-carousel-dialog");
+  const card = dialog.querySelector(".carousel-card");
+  const renderCard = direction => {
+    const method = METHODS[index];
+    const [description, subjects] = SESSION_METHOD_INFO[method];
+    card.innerHTML = `<span class="carousel-icon" aria-hidden="true"><svg viewBox="0 0 96 96" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">${SESSION_METHOD_ART[method]}</svg></span><h3>${escapeHtml(method)}</h3><p>${escapeHtml(description)}</p>
+      ${method === "Interleaving" ? `<details class="method-extra"><summary>Rotation</summary><p>Choose subjects to rotate. Timed sessions switch subjects each focus period; open-ended sessions switch every 10 minutes.</p><div class="rotation-choices">${state.subjects.filter(subject => !subject.archivedYear).map(subject => `<label><input type="checkbox" value="${escapeHtml(subject.id)}" ${rotationSubjects.has(subject.id) ? "checked" : ""}> ${escapeHtml(subject.name)}</label>`).join("") || "<p>Add subject books to choose a rotation.</p>"}</div></details>` : ""}
+      ${subjects ? `<details class="method-extra"><summary>What Subjects Are Best?</summary><p>${escapeHtml(subjects)}</p></details>` : ""}`;
+    card.querySelectorAll(".rotation-choices input").forEach(input => input.addEventListener("change", () => {
+      if (input.checked) rotationSubjects.add(input.value);
+      else rotationSubjects.delete(input.value);
+    }));
+    card.classList.remove("slide-next", "slide-previous");
+    if (direction) {
+      void card.offsetWidth;
+      card.classList.add(direction > 0 ? "slide-next" : "slide-previous");
     }
-    else {
-      dialog.querySelectorAll("[data-method]").forEach(item => {
-        item.classList.remove("selected");
-        item.setAttribute("aria-pressed", "false");
-      });
-      button.classList.add("selected");
-      button.setAttribute("aria-pressed", "true");
-    }
-  }));
-  const subjectSelect = dialog.querySelector("#session-subject");
-  dialog.querySelector("#timer-preset")?.addEventListener("change", event => {
-    dialog.querySelector("#timer-custom").classList.toggle("hidden", event.target.value !== "custom");
-  });
-  const updateRecommendation = () => {
-    if (!subjectSelect) return;
-    const name = subjectById(subjectSelect.value)?.name || "";
-    const recommendation = /math|algebra|calculus|physics/i.test(name)
-      ? "Try interleaving problem types, then use active recall to check which steps you remember."
-      : /english|literature|history|language|writing/i.test(name)
-        ? "Try the Feynman technique to explain key ideas in your own words, with active recall for important details."
-        : "Try active recall to check what you remember, then spaced repetition to revisit tricky terms later.";
-    dialog.querySelector("#method-recommendation span").textContent = recommendation;
   };
-  subjectSelect?.addEventListener("change", updateRecommendation);
-  updateRecommendation();
-  dialog.querySelector("[data-later]").addEventListener("click", () => dialog.close());
-  dialog.querySelector("[data-save]").addEventListener("click", () => {
-    if (isSignup) {
-      state.selectedMethods = [...dialog.querySelectorAll("[data-method].selected")].map(button => button.dataset.method);
-      save();
-      dialog.close();
-      return;
+  dialog.querySelector("[data-previous]").addEventListener("click", () => {
+    index = (index + METHODS.length - 1) % METHODS.length;
+    renderCard(-1);
+  });
+  dialog.querySelector("[data-next]").addEventListener("click", () => {
+    index = (index + 1) % METHODS.length;
+    renderCard(1);
+  });
+  dialog.querySelector("[data-continue]").addEventListener("click", () => {
+    dialog.close();
+    openSessionSetup(METHODS[index], defaultSubjectId, suggestedPace, [...rotationSubjects]);
+  });
+  renderCard();
+}
+
+const SESSION_PACES = {
+  open: { label: "Pressure-Free · Open-Ended Stopwatch", focus: 0, rest: 0, focusRange: [5, 120], restRange: [3, 60] },
+  "10:3": { label: "Gentle Warmup · 10/3", focus: 10, rest: 3, focusRange: [3, 10], restRange: [3, 5] },
+  "25:5": { label: "Classic Rhythm · 25/5", focus: 25, rest: 5, focusRange: [5, 25], restRange: [1, 5] },
+  "50:10": { label: "Deep Dive · 50/10", focus: 50, rest: 10, focusRange: [5, 50], restRange: [1, 10] }
+};
+
+function openSessionSetup(primaryMethod, defaultSubjectId, suggestedPace, rotationSubjects) {
+  const selected = new Set([primaryMethod]);
+  let pace = SESSION_PACES[suggestedPace] ? suggestedPace : "open";
+  let focus = SESSION_PACES[pace].focus;
+  let rest = SESSION_PACES[pace].rest;
+  let editing = false;
+  let editStep = "focus";
+  let originalFocus = focus;
+  let originalRest = rest;
+  const dialog = openDialog("How would you like to study?", `
+    <p class="setup-label">Choose another method for this session. (Optional)</p>
+    <div class="setup-methods">${METHODS.map(method => `<button type="button" class="setup-method ${method === primaryMethod ? "selected" : ""}" data-method="${escapeHtml(method)}" aria-pressed="${method === primaryMethod}">${escapeHtml(method)}</button>`).join("")}</div>
+    <label class="field" for="session-subject">Subject<select id="session-subject">${state.subjects.filter(subject => !subject.archivedYear).map(subject => `<option value="${escapeHtml(subject.id)}" ${defaultSubjectId === subject.id ? "selected" : ""}>${escapeHtml(subject.name)}</option>`).join("") || `<option value="">Add a subject first</option>`}</select></label>
+    <fieldset id="setup-rotation" class="rotation-choices hidden"><legend>Subjects to rotate</legend>${state.subjects.filter(subject => !subject.archivedYear).map(subject => `<label><input type="checkbox" value="${escapeHtml(subject.id)}" ${rotationSubjects.includes(subject.id) ? "checked" : ""}> ${escapeHtml(subject.name)}</label>`).join("") || "Add subject books to choose a rotation."}</fieldset>
+    <p class="setup-label">Recommended pace (you can change it)</p>
+    <div class="pace-panel"><div class="pace-heading"><label for="timer-preset" class="sr-only">Study pace</label><select id="timer-preset">${Object.entries(SESSION_PACES).map(([key, value]) => `<option value="${key}" ${key === pace ? "selected" : ""}>${escapeHtml(value.label)}</option>`).join("")}</select><button type="button" class="text-button" data-edit>Edit</button></div><div id="pace-editor"></div></div>
+    <p class="muted" id="pace-note">Editing the open-ended stopwatch changes it to a timed study/break cycle.</p>
+    <p class="muted" id="rotation-summary"></p>
+    <div class="flex setup-actions"><button type="button" class="button quiet" data-later>Not sure yet</button><button type="button" class="button" data-start>Start studying</button></div>`, "session-setup-dialog");
+  const renderEditor = () => {
+    const editor = dialog.querySelector("#pace-editor");
+    if (!editing) { editor.innerHTML = ""; return; }
+    const config = SESSION_PACES[pace];
+    const range = editStep === "focus" ? config.focusRange : config.restRange;
+    const value = editStep === "focus" ? focus : rest;
+    editor.innerHTML = `<label class="pace-slider-label" for="pace-minutes">${editStep === "focus" ? "Study" : "Break"} <output id="pace-value">${value}</output></label><div class="pace-range"><span>${range[0]}</span><span>${range[1]}</span></div><input id="pace-minutes" type="range" min="${range[0]}" max="${range[1]}" value="${value}"><div class="pace-next"><button type="button" class="text-button" data-editor-next>${editStep === "focus" ? "Next" : "Done"}</button></div>`;
+    editor.querySelector("#pace-minutes").addEventListener("input", event => {
+      const value = Number(event.target.value);
+      if (editStep === "focus") focus = value; else rest = value;
+      editor.querySelector("#pace-value").textContent = value;
+    });
+    editor.querySelector("[data-editor-next]").addEventListener("click", () => {
+      if (editStep === "focus") editStep = "rest";
+      else {
+        editing = false;
+        dialog.querySelector("#pace-note").textContent = `Custom cycle: ${focus} minutes study / ${rest} minutes break.`;
+      }
+      renderEditor();
+    });
+  };
+  const updateRotation = () => {
+    dialog.querySelector("#setup-rotation").classList.toggle("hidden", !selected.has("Interleaving"));
+    dialog.querySelector("#rotation-summary").textContent = selected.has("Interleaving")
+      ? "Interleaving rotates your selected subjects each focus period, or every 10 minutes in an open-ended session."
+      : "";
+  };
+  dialog.querySelectorAll("[data-method]").forEach(button => button.addEventListener("click", () => {
+    const method = button.dataset.method;
+    if (method === primaryMethod) return;
+    if (selected.has(method)) selected.delete(method); else selected.add(method);
+    button.classList.toggle("selected", selected.has(method));
+    button.setAttribute("aria-pressed", String(selected.has(method)));
+    updateRotation();
+  }));
+  dialog.querySelector("#timer-preset").addEventListener("change", event => {
+    pace = event.target.value;
+    focus = SESSION_PACES[pace].focus;
+    rest = SESSION_PACES[pace].rest;
+    editing = false;
+    dialog.querySelector("#pace-note").textContent = "Editing the open-ended stopwatch changes it to a timed study/break cycle.";
+    renderEditor();
+  });
+  dialog.querySelector("[data-edit]").addEventListener("click", () => {
+    if (editing) {
+      focus = originalFocus;
+      rest = originalRest;
+      editing = false;
+    } else {
+      originalFocus = focus;
+      originalRest = rest;
+      editing = true;
+      if (pace === "open" && !focus) { focus = 120; rest = 30; }
     }
-    const subjectId = dialog.querySelector("#session-subject")?.value;
+    editStep = "focus";
+    renderEditor();
+  });
+  dialog.querySelector("[data-later]").addEventListener("click", () => dialog.querySelector("[data-start]").click());
+  dialog.querySelector("[data-start]").addEventListener("click", () => {
+    const subjectId = dialog.querySelector("#session-subject").value;
     if (!subjectId) {
       notify("Add a subject book before starting a study session.");
       dialog.close();
       openSubjectForm();
       return;
     }
-    const method = dialog.querySelector("[data-method].selected")?.dataset.method || "Independent study";
-    const preset = dialog.querySelector("#timer-preset").value;
-    const focus = preset === "custom" ? Number(dialog.querySelector("#focus-minutes").value) : preset === "open" ? 0 : Number(preset.split(":")[0]);
-    const breakMinutes = preset === "custom" ? Number(dialog.querySelector("#break-minutes").value) : preset === "open" ? 0 : Number(preset.split(":")[1]);
-    const rotationMinutes = Number(dialog.querySelector("#rotation-minutes").value);
-    if ((preset !== "open" && (!Number.isInteger(focus) || focus < 1 || focus > 120 || !Number.isInteger(breakMinutes) || breakMinutes < 1 || breakMinutes > 60)) || !Number.isInteger(rotationMinutes) || rotationMinutes < 1 || rotationMinutes > 120) {
-      notify("Choose valid focus, break, and rotation times.");
+    if (editing) {
+      notify("Finish editing the study and break times before starting.");
       return;
     }
-    const topics = String(dialog.querySelector("#rotation-topics").value).split(",").map(topic => topic.trim()).filter(Boolean);
+    const methods = [primaryMethod, ...[...selected].filter(method => method !== primaryMethod)];
+    const subjects = selected.has("Interleaving") ? [...dialog.querySelectorAll("#setup-rotation input:checked")].map(input => input.value).filter(id => subjectById(id) && !subjectById(id).archivedYear) : [];
+    if (selected.has("Interleaving") && subjects.length < 2) {
+      notify("Choose at least two subjects for interleaving in Subjects to rotate.");
+      return;
+    }
+    if (subjects.length && !subjects.includes(subjectId)) {
+      notify("Include your chosen subject in the rotation.");
+      return;
+    }
+    if (subjects.length) subjects.unshift(...subjects.splice(subjects.indexOf(subjectId), 1));
     dialog.close();
-    startSession(subjectId, method, { focus, breakMinutes, topics, rotationMinutes });
+    startSession(subjectId, primaryMethod, { focus, breakMinutes: rest, methods, rotationSubjects: subjects });
   });
+  updateRotation();
+}
+
+function openMethodPicker(mode = "signup", defaultSubjectId = "", suggestedPace = "open") {
+  if (mode === "session") {
+    openSessionMethodCarousel(defaultSubjectId, suggestedPace);
+    return;
+  }
+  const selected = state.selectedMethods;
+  const dialog = openDialog("How do you usually like to study?", `
+    <p>Choose any methods you enjoy. You can change these preferences anytime.</p>
+    <details><summary>Why this works</summary><p class="muted">Retrieval, explanation, spacing, and mixing related topics can help learning. Choose what fits your energy today.</p></details>
+    <div class="method-choices">${METHODS.map(method => {
+      const [icon, detail] = METHOD_DETAILS[method];
+      return `<button class="method-card ${selected.includes(method) ? "selected" : ""}" data-method="${escapeHtml(method)}" aria-pressed="${selected.includes(method)}"><span class="method-icon" aria-hidden="true">${icon}</span><span class="method-name">${escapeHtml(method)}</span><span class="method-detail">${escapeHtml(detail)}</span></button>`;
+    }).join("")}</div>
+    <div class="flex"><button class="button quiet" data-later>Maybe later</button><button class="button" data-save>Save preferences</button></div>`);
+  dialog.querySelectorAll("[data-method]").forEach(button => button.addEventListener("click", () => {
+    button.classList.toggle("selected");
+    button.setAttribute("aria-pressed", String(button.classList.contains("selected")));
+  }));
+  dialog.querySelector("[data-later]").addEventListener("click", () => dialog.close());
+  dialog.querySelector("[data-save]").addEventListener("click", () => {
+    state.selectedMethods = [...dialog.querySelectorAll("[data-method].selected")].map(button => button.dataset.method);
+    save();
+    dialog.close();
+  });
+}
+
+function sessionTiming(seconds, timer) {
+  if (!timer.focus) return { phase: "focus", cycle: 0, inCycle: seconds, displaySeconds: seconds, focusSeconds: seconds };
+  const focusLength = timer.focus * 60;
+  const cycleLength = (timer.focus + timer.breakMinutes) * 60;
+  const cycle = Math.floor(seconds / cycleLength);
+  const inCycle = seconds % cycleLength;
+  const phase = inCycle < focusLength ? "focus" : "break";
+  return {
+    phase, cycle, inCycle,
+    displaySeconds: phase === "focus" ? focusLength - inCycle : cycleLength - inCycle,
+    focusSeconds: cycle * focusLength + Math.min(inCycle, focusLength)
+  };
 }
 
 function startSession(subjectId, method, timer) {
   startedAt = Date.now();
   let lastPhase = "focus";
   let lastStretchCycle = -1;
-  const dialog = openDialog("Your study session", `<p class="session-subject"><strong>${escapeHtml(subjectById(subjectId)?.name || "Study session")}</strong><span>${escapeHtml(method)}</span></p><section id="session-timer-card" class="session-timer-card" data-phase="focus"><div class="session-scene" aria-hidden="true"><span class="session-leaf">🌿</span><span class="session-cup">☕</span></div><div class="session-timer-copy"><p id="timer-phase" class="timer-phase" role="status">${timer.focus ? "A little focus time" : "Open-ended focus"}</p><div id="session-timer-ring" class="session-timer-ring"><span id="session-clock">00:00</span></div><p class="timer-caption">${timer.focus ? `${timer.focus} min focus · ${timer.breakMinutes} min break` : "Go at your own pace"}</p></div></section>${timer.focus ? `<p class="muted timer-gentle-note">Your rhythm will move between focus and rest. You can finish early.</p><p id="break-excerpt" class="note hidden"></p>` : ""}${timer.topics.length ? `<p id="rotation-topic" class="recommend"></p>` : ""}<div class="field"><label for="session-reflection">A note for future you (optional)</label><textarea id="session-reflection" rows="3" placeholder="After today's session, I need to review..."></textarea></div><div class="flex"><button class="button secondary" data-end-session>Wrap Up &amp; Save Progress</button><button class="button quiet" data-cancel-session>Cancel session</button></div>`, "session-dialog");
+  const methods = timer.methods || [method];
+  const rotationSubjects = timer.rotationSubjects || [];
+  const breakIdeas = ["Stretch for a while—your body will thank you.", "Take a quick walk.", "Keep reading, if that feels restful.", "How does listening to music sound right now?", "Try a quick writing exercise."];
+  const timerDialog = document.createElement("dialog");
+  document.body.append(timerDialog);
+  const dialog = openDialog("Session 1", `<p class="session-subject"><strong id="session-subject-name">${escapeHtml(subjectById(subjectId)?.name || "Study session")}</strong> · ${escapeHtml(methods.join(" · "))}</p><section id="session-timer-card" class="study-timer-card" data-phase="focus"><div class="study-timer-scene" aria-hidden="true"><div class="alarm-clock"><span></span></div></div><div id="break-excerpt" class="break-paper hidden"></div><div class="study-timer-ledge"></div><div id="session-clock" class="study-timer-clock">00:00</div></section><p id="rotation-topic" class="muted"></p><div class="field"><label for="session-reflection">A note for future you (optional)</label><textarea id="session-reflection" rows="3" placeholder="After today's session, I need to review..."></textarea></div><div class="flex"><button class="button quiet" data-cancel-session>Cancel</button><button class="button" data-end-session>Wrap up &amp; save</button></div>`, "study-timer-dialog", { dialog: timerDialog, modal: false });
+  const minimize = document.createElement("button");
+  minimize.type = "button";
+  minimize.className = "button quiet small timer-minimize";
+  minimize.textContent = "−";
+  minimize.setAttribute("aria-label", "Minimize timer");
+  minimize.addEventListener("click", () => {
+    const minimized = dialog.classList.toggle("minimized");
+    minimize.textContent = minimized ? "□" : "−";
+    minimize.setAttribute("aria-label", minimized ? "Expand timer" : "Minimize timer");
+  });
+  dialog.querySelector("[data-close-dialog]").before(minimize);
   const updateClock = () => {
     const seconds = Math.floor((Date.now() - startedAt) / 1000);
     const clock = dialog.querySelector("#session-clock");
     const timerCard = dialog.querySelector("#session-timer-card");
-    let displaySeconds = seconds;
+    const { displaySeconds, cycle, phase, inCycle } = sessionTiming(seconds, timer);
     if (timer.focus) {
       const focusSeconds = timer.focus * 60;
-      const cycleSeconds = (timer.focus + timer.breakMinutes) * 60;
-      const inCycle = seconds % cycleSeconds;
-      const phase = inCycle < focusSeconds ? "focus" : "break";
-      const cycle = Math.floor(seconds / cycleSeconds);
-      const phaseElapsed = phase === "focus" ? inCycle : inCycle - focusSeconds;
-      const phaseDuration = phase === "focus" ? focusSeconds : timer.breakMinutes * 60;
       if (timer.focus > 60 && phase === "focus" && inCycle >= focusSeconds / 2 && cycle !== lastStretchCycle) {
         lastStretchCycle = cycle;
         notify("Halfway through this focus period. A gentle stretch may feel good.");
       }
-      displaySeconds = phase === "focus" ? focusSeconds - inCycle : cycleSeconds - inCycle;
       timerCard.dataset.phase = phase;
-      dialog.querySelector("#timer-phase").textContent = phase === "focus" ? "A little focus time" : "Time to rest";
-      dialog.querySelector("#session-timer-ring").style.setProperty("--timer-progress", `${Math.round((phaseElapsed / phaseDuration) * 100)}%`);
+      dialog.querySelector(".dialog-head h2").textContent = `${phase === "focus" ? "Session" : "Break"} ${cycle + 1}`;
       document.getElementById("excerpt-card").classList.toggle("break-highlight", phase === "break");
       const passage = dialog.querySelector("#break-excerpt");
       passage.classList.toggle("hidden", phase !== "break");
-      passage.textContent = phase === "break" ? currentExcerpt() : "";
+      passage.textContent = phase === "break" ? (cycle % 2 === 0 ? currentExcerpt() : breakIdeas[Math.floor(cycle / 2) % breakIdeas.length]) : "";
       if (phase !== lastPhase) {
         notify(phase === "break" ? "Focus complete—take a gentle break." : "Your break has ended; continue only if it feels right.");
         lastPhase = phase;
       }
     }
     if (clock) clock.textContent = `${String(Math.floor(displaySeconds / 60)).padStart(2, "0")}:${String(displaySeconds % 60).padStart(2, "0")}`;
-    if (!timer.focus) dialog.querySelector("#session-timer-ring").style.setProperty("--timer-progress", `${Math.round((seconds % 3600) / 36)}%`);
-    if (timer.topics.length) dialog.querySelector("#rotation-topic").textContent = `Topic: ${timer.topics[Math.floor(seconds / (timer.rotationMinutes * 60)) % timer.topics.length]}`;
+    if (rotationSubjects.length) {
+      const position = timer.focus ? cycle : Math.floor(seconds / 600);
+      const current = subjectById(rotationSubjects[position % rotationSubjects.length]);
+      const upcoming = subjectById(rotationSubjects[(position + (phase === "break" ? 1 : 0)) % rotationSubjects.length]);
+      dialog.querySelector("#session-subject-name").textContent = current?.name || "Subject unavailable";
+      dialog.querySelector("#rotation-topic").textContent = `${phase === "break" ? "Next rotation" : "Current rotation"}: ${upcoming?.name || "Subject unavailable"}`;
+    }
   };
   updateClock();
   sessionTimer = setInterval(() => {
@@ -1337,35 +1492,26 @@ function startSession(subjectId, method, timer) {
     sessionTimer = null;
     startedAt = null;
     dialog.removeEventListener("close", cleanupSession);
+    dialog.remove();
   };
   dialog.addEventListener("close", cleanupSession);
   dialog.querySelector("[data-cancel-session]").addEventListener("click", () => {
-    document.getElementById("excerpt-card").classList.remove("break-highlight");
-    clearInterval(sessionTimer);
-    sessionTimer = null;
-    startedAt = null;
-    dialog.removeEventListener("close", cleanupSession);
     dialog.close();
+    cleanupSession();
   });
   dialog.querySelector("[data-end-session]").addEventListener("click", () => {
     document.getElementById("excerpt-card").classList.remove("break-highlight");
     const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-    const cycleSeconds = (timer.focus + timer.breakMinutes) * 60;
-    const focusSeconds = timer.focus
-      ? Math.floor(elapsedSeconds / cycleSeconds) * timer.focus * 60 + Math.min(elapsedSeconds % cycleSeconds, timer.focus * 60)
-      : elapsedSeconds;
+    const { focusSeconds } = sessionTiming(elapsedSeconds, timer);
     const duration = Math.max(1, Math.round(focusSeconds / 60));
     const reflection = dialog.querySelector("#session-reflection").value.trim();
     const subject = subjectById(subjectId);
-    state.sessions.push({ subjectId, subjectName: subject?.name || "Study session", method, duration, durationText: `${duration} min`, date: new Date().toLocaleDateString(), reflection });
+    state.sessions.push({ subjectId, subjectName: subject?.name || "Study session", method, methods, rotationSubjects, duration, durationText: `${duration} min`, date: new Date().toLocaleDateString(), reflection });
     if (state.sessions.length % 10 === 0) state.pendingRewards = (state.pendingRewards || 0) + 1;
     if (reflection) state.reflections.push({ subject: subject?.name || "Study session", text: reflection, date: new Date().toLocaleDateString() });
     save();
-    clearInterval(sessionTimer);
-    sessionTimer = null;
-    startedAt = null;
-    dialog.removeEventListener("close", cleanupSession);
     dialog.close();
+    cleanupSession();
     render();
     notify("Study session stamped on your checkout card!");
     if (state.pendingRewards) openRewardPicker();
@@ -1812,7 +1958,7 @@ function bindPageEvents() {
       session.date || "",
       subjectById(session.subjectId)?.name || session.subjectName || "",
       session.durationText || `${session.duration || 0} min`,
-      session.method || "",
+      session.methods?.length ? session.methods.join(" · ") : session.method || "",
       session.reflection || ""
     ])];
     const csv = csvRows.map(row => row.map(value => `"${String(value).replaceAll('"', '""')}"`).join(",")).join("\r\n");
@@ -2068,6 +2214,10 @@ async function submitAuth(event) {
 }
 
 async function signOut() {
+  if (sessionTimer !== null) {
+    notify("Wrap up or cancel your study session before signing out.");
+    return;
+  }
   if (!isGuest) {
     clearTimeout(syncTimer);
     await queueSync();
@@ -2153,6 +2303,7 @@ async function initializeAuth() {
   document.getElementById("auth-submit").disabled = false;
   authClient.auth.onAuthStateChange(event => {
     if (event === "SIGNED_OUT" && activeAuthUser && !isGuest) {
+      document.querySelector(".study-timer-dialog [data-cancel-session]")?.click();
       activeAuthUser = null;
       syncEpoch++;
       currentProfile = null;

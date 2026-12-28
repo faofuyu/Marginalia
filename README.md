@@ -41,6 +41,8 @@ Choose **Add a shelf** to create and name your own shelves before adding books. 
 
 Delete a book from **Organize shelves** or inside its notebook. After confirmation, its notes, pages, quizzes and recordings are permanently removed; study history and published community copies remain.
 
+Start a study session to browse methods, choose a pace, and optionally adjust its study and break lengths. Editing the open-ended stopwatch turns it into a timed cycle. Interleaving requires at least two selected subjects and rotates them each focus period (or every ten minutes in an open-ended session). The timer can be minimized while you use the library; wrap up to save the session.
+
 ## Optional AI study guide
 
 The notebook's **Simplify Notes** and **Make Practice Quiz** buttons work without a key. The local simplifier extracts key excerpts rather than rewriting them, and the local quiz creates multiple-choice and fill-in prompts; review both against the original. Results are cached per page and regenerated only when notes change.
