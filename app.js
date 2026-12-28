@@ -490,7 +490,7 @@ function setView(view) {
 }
 
 function render() {
-  const titles = { library: "My library", vision: "Vision board", checkout: "Quiet Hours Slip", community: "My study room", resources: "Study resources", about: "About & science", settings: "Profile & settings" };
+  const titles = { library: "My library", vision: "Vision board", checkout: "Checkout Cards", community: "My study room", resources: "Study resources", about: "About & science", settings: "Profile & settings" };
   document.getElementById("page-title").textContent = activeSubjectId ? subjectById(activeSubjectId)?.name || "Subject book" : titles[activeView] || "My library";
   document.getElementById("bell-count").textContent = getUnreadCount();
   document.getElementById("bell-count").classList.toggle("hidden", getUnreadCount() < 1);
@@ -643,12 +643,15 @@ function renderCheckoutHistory() {
     <div class="section-head"><div><h3>${escapeHtml(subjectById(session.subjectId)?.name || session.subjectName || "Study session")}</h3><span class="muted">${escapeHtml(session.date || "Date not recorded")} · ${escapeHtml(session.methods?.length ? session.methods.join(" · ") : session.method || "Independent study")}</span></div><strong>${escapeHtml(session.durationText || `${session.duration || 0} min`)}</strong></div>
     ${session.reflection ? `<div class="note">${escapeHtml(session.reflection)}</div>` : ""}
   </article>`).join("");
-  return `<section class="card pad"><div class="section-head"><div><h2>Checkout Cards</h2><p class="muted">Your previous days are saved here. Flip a slip to see your notes. Today's slip is on your dashboard.</p></div><button class="button secondary small" data-action="export-sessions">Download history</button></div>
-    <div class="checkout-archive">${archive.length ? archive.map(day => renderCheckoutFace(day)).join("") : `<p class="muted">Your past daily slips will appear here.</p>`}</div>
-    <h3>All study sessions</h3>
+  return `<section class="card pad checkout-library">
+    <h2>Checkout Cards</h2>
+    <div class="checkout-archive" aria-label="Previous daily checkout cards">${archive.length ? archive.map(day => renderCheckoutFace(day)).join("") : `<p class="muted">Your past daily slips will appear here.</p>`}</div>
+    <details class="checkout-history"><summary>All study sessions and download</summary>
+    <div class="section-head"><h3>All study sessions</h3><button class="button secondary small" data-action="export-sessions">Download history</button></div>
     <div class="chips" style="margin-bottom:16px"><span class="chip">${sessions.length} cumulative ink stamps</span><span class="chip">${totalMinutes} total minutes</span><span class="chip">Most used: ${escapeHtml(mostUsedMethod()[0])}</span></div>
     ${filter}
     <div id="session-history">${rows || `<p class="muted">No study sessions yet. Start a session from My Library and your checkout slip will fill in here.</p>`}</div>
+    </details>
   </section>`;
 }
 
