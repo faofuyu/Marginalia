@@ -466,9 +466,6 @@ function renderLibrary() {
         ${topBookshelf()}
         <div class="shelf-caption"><span>${state.subjects.length} subject books</span><button class="button quiet small" data-action="organize-shelves">Organize shelves ↗</button></div>
       </section>
-      <section class="card pad">
-        <div class="section-head"><div><h2>Need a study idea?</h2><span class="muted">Choose something to try for this session.</span></div><button class="button" data-action="study-ideas">Explore study methods →</button></div>
-      </section>
     </section>
     <section class="stack">
       ${renderCheckoutFace()}
@@ -1676,7 +1673,6 @@ function bindPageEvents() {
   content.querySelectorAll("[data-action]").forEach(button => button.addEventListener("click", () => {
     const action = button.dataset.action;
     if (action === "start-session") openCheckin("methods");
-    if (action === "study-ideas") openCheckin("methods");
     if (action === "resolve-sync") openSyncOptions();
     if (action === "share-page") shareCommunityPage();
     if (action === "browse-community") browseCommunityShelf();
