@@ -141,6 +141,103 @@ let recorderStream = null;
 let speechRecognition = null;
 let toastTimer = null;
 let excerptIndex = Math.floor(Date.now() / 86400000) % EXCERPTS.length;
+let widgetCalendarOffset = 0;
+
+const WALL_WIDGETS = {
+  checkout: "Quiet Hours Slip",
+  calendar: "Calendar",
+  photo: "Photo frame",
+  reminder: "Reminder",
+  stamps: "Study session stamps",
+  word: "Word of the day",
+  inspiration: "Daily inspiration",
+  sound: "Ambient sound"
+};
+const WALL_REMINDERS = [
+  "Take a deep breath, and keep going.", "Fix your posture.", "Take care of yourself.",
+  "You matter.", "Everything you do is for you.", "You've come so far.",
+  "Your future self will thank you.", "One step at a time, sweetie.", "Keep reading."
+];
+const CALENDAR_COLORS = ["#606c38", "#283618", "#fefae0", "#dda15e", "#bc6c25", "#780000", "#c1121f", "#585123", "#81b29a", "#8cb369", "#f4e285", "#5b8e7d", "#bc4b51", "#50808e", "#69a297", "#84b59f", "#d98960", "#522a27"];
+const STAMP_COLORS = ["#606c38", "#283618", "#aa4f17", "#780000", "#c1121f", "#585123", "#42756a", "#a63e47", "#386c7c", "#522a27"];
+
+function wallSettings() {
+  const saved = state.widgetWall || {};
+  const known = Object.keys(WALL_WIDGETS);
+  const order = Array.isArray(saved.order) ? [...new Set(saved.order.filter(id => known.includes(id)))] : [];
+  known.forEach(id => { if (!order.includes(id)) order.push(id); });
+  return {
+    order,
+    hidden: Array.isArray(saved.hidden) ? saved.hidden.filter(id => id !== "checkout" && known.includes(id)) : [],
+    photo: typeof saved.photo === "string" && /^data:image\/jpeg;base64,/i.test(saved.photo) ? saved.photo : "",
+    frame: ["polaroid", "film", "stamp", "round"].includes(saved.frame) ? saved.frame : "polaroid"
+  };
+}
+
+function reminderDateKey(due, locale) {
+  const text = String(due || "");
+  const iso = /^(\d{4}-\d{2}-\d{2})(?:\s|$)/.exec(text);
+  if (iso) return iso[1];
+  const parts = text.match(/\d+/g);
+  if (!parts || parts.length !== 3) return "";
+  const order = new Intl.DateTimeFormat(locale).formatToParts(new Date(2006, 10, 22)).filter(part => ["year", "month", "day"].includes(part.type)).map(part => part.type);
+  const values = Object.fromEntries(order.map((key, index) => [key, Number(parts[index])]));
+  const date = new Date(values.year, values.month - 1, values.day);
+  return date.getFullYear() === values.year && date.getMonth() === values.month - 1 && date.getDate() === values.day
+    ? localDateKey(values.year, values.month - 1, values.day) : "";
+}
+
+function calendarMonth(offset = 0, today = new Date()) {
+  return new Date(today.getFullYear(), today.getMonth() + offset, 1);
+}
+
+function localDateKey(year, month, day) {
+  return `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function todayKey(date = new Date()) {
+  return localDateKey(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+function recordDay(record) {
+  return record.dayKey || reminderDateKey(record.date) || `legacy:${record.date || "Date not recorded"}`;
+}
+
+function dailySlips(sessions, reflections) {
+  const days = new Map();
+  const getDay = record => {
+    const key = recordDay(record);
+    if (!days.has(key)) days.set(key, { key, label: record.date || "Date not recorded", sessions: [], reflections: [] });
+    return days.get(key);
+  };
+  sessions.forEach(session => getDay(session).sessions.push(session));
+  reflections.forEach(reflection => getDay(reflection).reflections.push(reflection));
+  for (const day of days.values()) {
+    day.sessions.forEach(session => {
+      if (session.reflection && !day.reflections.some(note => note.text === session.reflection && note.subject === (session.subjectName || "Study session"))) {
+        day.reflections.push({ subject: session.subjectName || "Study session", text: session.reflection, date: session.date });
+      }
+    });
+  }
+  return [...days.values()].sort((a, b) => b.key.localeCompare(a.key));
+}
+
+let displayedDay = todayKey();
+let dayRolloverTimer;
+function refreshDailySlips() {
+  const now = new Date();
+  const key = todayKey(now);
+  if (key !== displayedDay) {
+    displayedDay = key;
+    if (activeAuthUser) {
+      document.getElementById("today-label").textContent = dateLabel(now);
+      if (!activeSubjectId && (activeView === "library" || activeView === "checkout")) render();
+    }
+  }
+  clearTimeout(dayRolloverTimer);
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  dayRolloverTimer = setTimeout(refreshDailySlips, Math.max(100, midnight - now + 100));
+}
 
 function currentExcerpt() { return EXCERPTS[excerptIndex]; }
 function showExcerpt() { document.getElementById("daily-excerpt").textContent = currentExcerpt(); }
@@ -449,8 +546,6 @@ function mostUsedMethod() {
 }
 
 function renderLibrary() {
-  const quote = QUOTES[new Date().getDate() % QUOTES.length];
-  const entry = VOCAB[new Date().getDate() % VOCAB.length];
   return `<div class="grid">
     <section class="stack">
       <div class="card welcome ${state.bannerImage ? "has-image" : ""}">
@@ -467,32 +562,73 @@ function renderLibrary() {
         <div class="shelf-caption"><span>${state.subjects.length} subject books</span><button class="button quiet small" data-action="organize-shelves">Organize shelves ↗</button></div>
       </section>
     </section>
-    <section class="stack">
-      ${renderCheckoutFace()}
-      <section class="card pad"><div class="eyebrow">A little reminder</div><blockquote>${escapeHtml(quote)}</blockquote><small class="muted">Today's encouragement ✨</small></section>
-      <section class="card pad"><div class="flex"><div><h3>Word of the day: ${escapeHtml(entry[0])}</h3><span class="muted">${escapeHtml(entry[1])}</span></div><span>✦</span></div></section>
-      <section class="card pad"><form id="daily-form"><div class="section-head"><div><h3>Daily inspiration</h3><small class="muted">Choose when Marginalia reminds you while the library is open.</small></div></div><div class="flex"><input type="time" name="time" value="${escapeHtml(state.dailyTime)}" aria-label="Daily inspiration time"><label><input type="checkbox" name="enabled" ${state.dailyReminderEnabled ? "checked" : ""}> Remind me</label><button class="button secondary small">Save</button></div></form></section>
-      ${renderSoundControls()}
-    </section>
+    ${renderWidgetWall()}
   </div>`;
 }
 
-function renderCheckoutFace() {
-  const last = recentSessions(5);
-  const rows = last.map(session => `<div class="table-row"><span>${escapeHtml(subjectById(session.subjectId)?.name || session.subjectName || "Study session")}</span><span>${escapeHtml(session.durationText)}</span></div>`).join("");
+function renderWidgetCalendar() {
+  const month = calendarMonth(widgetCalendarOffset);
+  const year = month.getFullYear();
+  const monthIndex = month.getMonth();
+  const color = CALENDAR_COLORS[((year * 12 + monthIndex) % CALENDAR_COLORS.length + CALENDAR_COLORS.length) % CALENDAR_COLORS.length];
+  const channels = [1, 3, 5].map(index => parseInt(color.slice(index, index + 2), 16) / 255).map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+  const luminance = channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
+  const ink = luminance > .22 ? "#641919" : "#fff5ec";
+  const prefix = localDateKey(year, monthIndex, 1).slice(0, 7);
+  const events = state.assignments.map(item => ({ ...item, dateKey: reminderDateKey(item.due) }))
+    .filter(item => item.dateKey.startsWith(prefix)).sort((a, b) => a.dateKey.localeCompare(b.dateKey));
+  const days = new Date(year, monthIndex + 1, 0).getDate();
+  const cells = Array.from({ length: month.getDay() }, () => `<span class="calendar-empty"></span>`).join("") +
+    Array.from({ length: days }, (_, index) => {
+      const day = index + 1;
+      const matches = events.filter(item => item.dateKey === localDateKey(year, monthIndex, day));
+      return `<span class="calendar-day${matches.length ? " has-event" : ""}"${matches.length ? ` aria-label="${day}: ${escapeHtml(matches.map(item => item.title).join(", "))}"` : ""}>${day}${matches.length ? `<span aria-hidden="true"> •</span>` : ""}</span>`;
+    }).join("");
+  return `<section class="widget-calendar" style="--calendar-color:${color};--calendar-ink:${ink}">
+    <div class="calendar-header"><button type="button" data-action="calendar-previous" aria-label="Previous month">‹</button><h3>${escapeHtml(month.toLocaleDateString(undefined, { month: "long", year: "numeric" }))}</h3><button type="button" data-action="calendar-next" aria-label="Next month">›</button></div>
+    <div class="calendar-paper"><div class="calendar-grid calendar-weekdays" aria-hidden="true">${["S", "M", "T", "W", "T", "F", "S"].map(day => `<span>${day}</span>`).join("")}</div><div class="calendar-grid">${cells}</div>
+    <div class="calendar-events">${events.length ? events.map(item => `<div><strong>${Number(item.dateKey.slice(8))}</strong> · ${escapeHtml(item.title)}</div>`).join("") : `<p>No reminders this month.</p>`}</div></div>
+    <button class="button small calendar-add" data-action="wall-add-reminder">Set reminder</button>
+  </section>`;
+}
+
+function renderWidgetWall() {
+  const wall = wallSettings();
+  const entry = VOCAB[new Date().getDate() % VOCAB.length];
+  const stampCount = state.sessions.length ? (state.sessions.length - 1) % 10 + 1 : 0;
+  const widgets = {
+    checkout: () => renderCheckoutFace(),
+    calendar: () => renderWidgetCalendar(),
+    photo: () => `<section class="card pad photo-widget"><h3>Photo frame</h3><div class="photo-frame frame-${wall.frame}">${wall.photo ? `<img src="${escapeHtml(wall.photo)}" alt="Your chosen photo">` : `<span>Add a favorite photo</span>`}</div><div class="widget-photo-controls"><button class="button secondary small" data-action="wall-photo">${wall.photo ? "Change photo" : "Upload photo"}</button><label>Frame <select id="widget-frame"><option value="polaroid"${wall.frame === "polaroid" ? " selected" : ""}>Polaroid</option><option value="film"${wall.frame === "film" ? " selected" : ""}>Film</option><option value="stamp"${wall.frame === "stamp" ? " selected" : ""}>Stamp</option><option value="round"${wall.frame === "round" ? " selected" : ""}>Round</option></select></label>${wall.photo ? `<button class="button quiet small" data-action="wall-remove-photo">Remove photo</button>` : ""}</div></section>`,
+    reminder: () => `<section class="reminder-widget"><h3>Reminder</h3><blockquote>${escapeHtml(WALL_REMINDERS[new Date().getDate() % WALL_REMINDERS.length])}</blockquote></section>`,
+    stamps: () => `<section class="stamp-widget"><h3>Study Sessions Logged</h3><div class="stamp-grid" aria-label="${stampCount} of 10 sessions stamped">${Array.from({ length: 10 }, (_, index) => `<span class="stamp-slot${index < stampCount ? " stamped" : ""}" style="--stamp-color:${STAMP_COLORS[index]}" aria-hidden="true">${index < stampCount ? "✦" : ""}</span>`).join("")}</div><p>${stampCount} / 10 · ${stampCount === 10 ? "Reward earned!" : "A reward every 10 sessions"}</p></section>`,
+    word: () => `<section class="card pad"><div class="flex"><div><h3>Word of the day: ${escapeHtml(entry[0])}</h3><span class="muted">${escapeHtml(entry[1])}</span></div><span>✦</span></div></section>`,
+    inspiration: () => `<section class="card pad"><form id="daily-form"><div class="section-head"><div><h3>Daily inspiration</h3><small class="muted">Choose when Marginalia reminds you while the library is open.</small></div></div><div class="flex"><input type="time" name="time" value="${escapeHtml(state.dailyTime)}" aria-label="Daily inspiration time"><label><input type="checkbox" name="enabled" ${state.dailyReminderEnabled ? "checked" : ""}> Remind me</label><button class="button secondary small">Save</button></div></form></section>`,
+    sound: () => renderSoundControls()
+  };
+  const controls = wall.order.map((id, index) => `<div class="widget-edit-row"><span>${escapeHtml(WALL_WIDGETS[id])}${id === "checkout" ? " (required)" : ""}</span><div class="widget-edit-buttons">${id !== "checkout" ? `<button type="button" data-wall-toggle="${id}" aria-label="${wall.hidden.includes(id) ? "Show" : "Hide"} ${escapeHtml(WALL_WIDGETS[id])}">${wall.hidden.includes(id) ? "Show" : "Hide"}</button>` : ""}<button type="button" data-wall-move="${id}" data-direction="-1" aria-label="Move ${escapeHtml(WALL_WIDGETS[id])} up" ${index === 0 ? "disabled" : ""}>↑</button><button type="button" data-wall-move="${id}" data-direction="1" aria-label="Move ${escapeHtml(WALL_WIDGETS[id])} down" ${index === wall.order.length - 1 ? "disabled" : ""}>↓</button></div></div>`).join("");
+  return `<section class="stack widget-wall" aria-label="Dashboard widget wall"><details class="card pad widget-editor"><summary>Edit widget wall</summary><p class="muted">Choose widgets and use the arrows to arrange them. The Quiet Hours Slip always stays on your wall.</p>${controls}</details>${wall.order.filter(id => !wall.hidden.includes(id)).map(id => `<div data-widget="${id}">${widgets[id]()}</div>`).join("")}</section>`;
+}
+
+function renderCheckoutFace(day = null) {
+  const isToday = !day;
+  const current = day || dailySlips(state.sessions, state.reflections).find(item => item.key === todayKey()) || { sessions: [], reflections: [], label: new Date().toLocaleDateString() };
+  const rows = current.sessions.slice().reverse().map(session => `<div class="table-row"><span>${escapeHtml(subjectById(session.subjectId)?.name || session.subjectName || "Study session")}</span><span>${escapeHtml(session.durationText || `${session.duration || 0} min`)}</span></div>`).join("");
   const most = mostUsedMethod();
-  return `<section class="checkout" id="checkout-card"><div class="checkout-inner">
+  return `<section class="checkout"${isToday ? ` id="checkout-card"` : ""}><div class="checkout-inner">
     <div class="checkout-face checkout-front">
-      <h2 class="checkout-title">Quiet Hours Slip</h2><div class="table-head"><span>Subject</span><span>Time</span></div>
+      <h2 class="checkout-title">Quiet Hours Slip</h2><p class="checkout-date">${escapeHtml(current.label)}</p><div class="table-head"><span>Subject</span><span>Time</span></div>
+      <div class="checkout-entries">
       ${rows || `<div class="table-row"><span>No sessions yet</span><span>Start studying!</span></div>`}
-      ${Array.from({ length: Math.max(0, 5 - last.length) }, () => `<div class="table-row"><span></span><span></span></div>`).join("")}
-      <div class="most-used"><strong>Most used study method</strong><br><small>${escapeHtml(most[0])}${most[1] ? ` · ${most[1]} sessions` : ""}</small></div>
+      ${Array.from({ length: Math.max(0, 3 - current.sessions.length) }, () => `<div class="table-row"><span></span><span></span></div>`).join("")}</div>
+      ${isToday ? `<div class="most-used"><strong>Most used study method</strong><br><small>${escapeHtml(most[0])}${most[1] ? ` · ${most[1]} sessions` : ""}</small></div>` : ""}
       <button class="button secondary small flip-control" data-action="flip-checkout">Flip card ↻</button>
     </div>
-    <div class="checkout-face checkout-back">
+    <div class="checkout-face checkout-back" inert>
       <h2 class="checkout-title">Notes to my future self</h2>
-      ${state.reflections.slice(-3).reverse().map(note => `<div class="note"><strong>${escapeHtml(note.subject)} · ${escapeHtml(note.date)}</strong><br>${escapeHtml(note.text)}</div>`).join("") || `<p class="muted">Your session reflections will appear here.</p>`}
-      <button class="button quiet small" data-action="add-reflection">＋ Add a reflection</button>
+      <p class="checkout-date">${escapeHtml(current.label)}</p><div class="checkout-notes">
+      ${current.reflections.slice().reverse().map(note => `<div class="note"><strong>${escapeHtml(note.subject)} · ${escapeHtml(note.date)}</strong><br>${escapeHtml(note.text)}</div>`).join("") || `<p class="muted">Your session reflections will appear here.</p>`}</div>
+      ${isToday ? `<button class="button quiet small" data-action="add-reflection">＋ Add a reflection</button>` : ""}
       <button class="button secondary small flip-control" data-action="flip-checkout">Flip card ↻</button>
     </div>
   </div></section>`;
@@ -500,13 +636,16 @@ function renderCheckoutFace() {
 
 function renderCheckoutHistory() {
   const sessions = state.sessions.slice().reverse();
+  const archive = dailySlips(state.sessions, state.reflections).filter(day => day.key !== todayKey());
   const totalMinutes = state.sessions.reduce((total, session) => total + (Number(session.duration) || 0), 0);
   const filter = `<label class="field">Filter by subject <select id="session-filter"><option value="">All subjects</option>${state.subjects.map(subject => `<option value="${escapeHtml(subject.id)}">${escapeHtml(subject.name)}</option>`).join("")}</select></label>`;
   const rows = sessions.map(session => `<article class="card pad session-history-item" data-subject="${escapeHtml(session.subjectId || "")}">
     <div class="section-head"><div><h3>${escapeHtml(subjectById(session.subjectId)?.name || session.subjectName || "Study session")}</h3><span class="muted">${escapeHtml(session.date || "Date not recorded")} · ${escapeHtml(session.methods?.length ? session.methods.join(" · ") : session.method || "Independent study")}</span></div><strong>${escapeHtml(session.durationText || `${session.duration || 0} min`)}</strong></div>
     ${session.reflection ? `<div class="note">${escapeHtml(session.reflection)}</div>` : ""}
   </article>`).join("");
-  return `<section class="card pad"><div class="section-head"><div><h2>Your Quiet Hours Slip</h2><p class="muted">Every finished study session appears here. Check the sync status above for account backup.</p></div><button class="button secondary small" data-action="export-sessions">Download history</button></div>
+  return `<section class="card pad"><div class="section-head"><div><h2>Checkout Cards</h2><p class="muted">Your previous days are saved here. Flip a slip to see your notes. Today's slip is on your dashboard.</p></div><button class="button secondary small" data-action="export-sessions">Download history</button></div>
+    <div class="checkout-archive">${archive.length ? archive.map(day => renderCheckoutFace(day)).join("") : `<p class="muted">Your past daily slips will appear here.</p>`}</div>
+    <h3>All study sessions</h3>
     <div class="chips" style="margin-bottom:16px"><span class="chip">${sessions.length} cumulative ink stamps</span><span class="chip">${totalMinutes} total minutes</span><span class="chip">Most used: ${escapeHtml(mostUsedMethod()[0])}</span></div>
     ${filter}
     <div id="session-history">${rows || `<p class="muted">No study sessions yet. Start a session from My Library and your checkout slip will fill in here.</p>`}</div>
@@ -1506,9 +1645,11 @@ function startSession(subjectId, method, timer) {
     const duration = Math.max(1, Math.round(focusSeconds / 60));
     const reflection = dialog.querySelector("#session-reflection").value.trim();
     const subject = subjectById(subjectId);
-    state.sessions.push({ subjectId, subjectName: subject?.name || "Study session", method, methods, rotationSubjects, duration, durationText: `${duration} min`, date: new Date().toLocaleDateString(), reflection });
+    const now = new Date();
+    const dayKey = todayKey(now);
+    state.sessions.push({ subjectId, subjectName: subject?.name || "Study session", method, methods, rotationSubjects, duration, durationText: `${duration} min`, date: now.toLocaleDateString(), dayKey, reflection });
     if (state.sessions.length % 10 === 0) state.pendingRewards = (state.pendingRewards || 0) + 1;
-    if (reflection) state.reflections.push({ subject: subject?.name || "Study session", text: reflection, date: new Date().toLocaleDateString() });
+    if (reflection) state.reflections.push({ subject: subject?.name || "Study session", text: reflection, date: now.toLocaleDateString(), dayKey });
     save();
     dialog.close();
     cleanupSession();
@@ -1740,11 +1881,11 @@ function renderPostcardDialog() {
   dialog.querySelector("[data-prev]").addEventListener("click", () => { index = (index - 1 + cards.length) % cards.length; show(); });
   dialog.querySelector("[data-next]").addEventListener("click", () => { index = (index + 1) % cards.length; show(); });
   dialog.querySelector("[data-import-calendar]").addEventListener("click", () => { dialog.close(); openCalendarImport(); });
-  dialog.querySelector("[data-add-reminder]").addEventListener("click", openAssignmentForm);
+  dialog.querySelector("[data-add-reminder]").addEventListener("click", () => openAssignmentForm());
   show();
 }
 
-function openAssignmentForm() {
+function openAssignmentForm(fromWall = false) {
   const dialog = openDialog("Add an assignment postcard", `<form id="assignment-form">
     <div class="field"><label for="assignment-title">Assignment</label><input id="assignment-title" name="title" required maxlength="100" placeholder="Essay due Friday"></div>
     <div class="field"><label for="assignment-subject">Class or subject</label><input id="assignment-subject" name="subject" required maxlength="50" placeholder="English Literature"></div>
@@ -1756,13 +1897,22 @@ function openAssignmentForm() {
     state.assignments.push({
       title: data.get("title").trim(),
       subject: data.get("subject").trim(),
-      due: new Date(`${data.get("due")}T12:00:00`).toLocaleDateString(),
+      due: String(data.get("due")),
       platform: "Personal reminder",
       detail: ""
     });
     save();
     dialog.close();
-    renderPostcardDialog();
+    if (fromWall) {
+      const [year, month] = String(data.get("due")).split("-").map(Number);
+      const today = new Date();
+      widgetCalendarOffset = (year - today.getFullYear()) * 12 + month - 1 - today.getMonth();
+      render();
+      notify("Reminder saved to your calendar and desk bell.");
+    } else {
+      render();
+      renderPostcardDialog();
+    }
   });
 }
 
@@ -1788,7 +1938,10 @@ function openCalendarImport() {
         if (previous) { Object.assign(previous, item); updated++; }
         else { state.assignments.push(item); existing.set(item.sourceId, item); added++; }
       }
-      if (events.length) save();
+      if (events.length) {
+        save();
+        if (activeView === "library" && !activeSubjectId) render();
+      }
       document.getElementById("bell-count").textContent = getUnreadCount();
       document.getElementById("bell-count").classList.toggle("hidden", getUnreadCount() < 1);
       status.textContent = `Added ${added}, updated ${updated}, skipped ${skipped}. Recurring, cancelled, incomplete or unsupported events are skipped.`;
@@ -1837,8 +1990,29 @@ function bindPageEvents() {
     if (action === "add-pennant") openPennantForm();
     if (action === "archive-year") openArchiveForm();
     if (action === "choose-reward") openRewardPicker();
-    if (action === "flip-checkout") document.getElementById("checkout-card")?.classList.toggle("flipped");
+    if (action === "flip-checkout") {
+      const card = button.closest(".checkout");
+      const flipped = card.classList.toggle("flipped");
+      card.querySelector(".checkout-front").inert = flipped;
+      card.querySelector(".checkout-back").inert = !flipped;
+      card.querySelector(flipped ? ".checkout-back .flip-control" : ".checkout-front .flip-control").focus();
+    }
     if (action === "add-reflection") openReflectionForm();
+    if (action === "calendar-previous" || action === "calendar-next") {
+      widgetCalendarOffset += action === "calendar-previous" ? -1 : 1;
+      render();
+      document.querySelector(`[data-action="${action}"]`)?.focus();
+    }
+    if (action === "wall-add-reminder") openAssignmentForm(true);
+    if (action === "wall-photo") {
+      const userId = activeAuthUser.id;
+      uploadImage(image => {
+        if (!activeAuthUser || activeAuthUser.id !== userId) return;
+        state.widgetWall = { ...wallSettings(), photo: image };
+        save(); render();
+      });
+    }
+    if (action === "wall-remove-photo") { state.widgetWall = { ...wallSettings(), photo: "" }; save(); render(); }
     if (action === "banner-image") uploadImage(image => { state.bannerImage = image; save(); render(); });
     if (action === "board-image") uploadImage(image => { state.boardImage = image; save(); render(); });
     if (action === "canva") window.open("https://www.canva.com/", "_blank", "noopener,noreferrer");
@@ -1902,6 +2076,31 @@ function bindPageEvents() {
     if (action === "record") startRecording();
     if (action === "import-calendar") openCalendarImport();
   }));
+
+  content.querySelectorAll("[data-wall-toggle], [data-wall-move]").forEach(button => button.addEventListener("click", () => {
+    const wall = wallSettings();
+    const id = button.dataset.wallToggle || button.dataset.wallMove;
+    if (button.dataset.wallToggle) {
+      wall.hidden = wall.hidden.includes(id) ? wall.hidden.filter(item => item !== id) : [...wall.hidden, id];
+    } else {
+      const index = wall.order.indexOf(id);
+      const destination = index + Number(button.dataset.direction);
+      if (index >= 0 && destination >= 0 && destination < wall.order.length) {
+        [wall.order[index], wall.order[destination]] = [wall.order[destination], wall.order[index]];
+      }
+    }
+    state.widgetWall = wall;
+    save(); render();
+    content.querySelector(".widget-editor").open = true;
+    const selector = button.dataset.wallToggle ? `[data-wall-toggle="${id}"]` : `[data-wall-move="${id}"][data-direction="${button.dataset.direction}"]`;
+    const next = content.querySelector(selector);
+    (next?.disabled ? content.querySelector(`[data-wall-move="${id}"]:not(:disabled)`) : next)?.focus();
+  }));
+  content.querySelector("#widget-frame")?.addEventListener("change", event => {
+    state.widgetWall = { ...wallSettings(), frame: event.currentTarget.value };
+    save(); render();
+    content.querySelector("#widget-frame")?.focus();
+  });
 
   content.querySelectorAll("[data-book]").forEach(book => book.addEventListener("click", () => {
     activeSubjectId = book.dataset.book; activePage = 0; noteTab = "class"; compareNotes = false; blurHighlights = false; render();
@@ -1989,7 +2188,8 @@ function openReflectionForm() {
   dialog.querySelector("#reflection-form").addEventListener("submit", event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    state.reflections.push({ subject: data.get("subject").trim(), text: data.get("text").trim(), date: new Date().toLocaleDateString() });
+    const now = new Date();
+    state.reflections.push({ subject: data.get("subject").trim(), text: data.get("text").trim(), date: now.toLocaleDateString(), dayKey: todayKey(now) });
     save(); dialog.close(); render();
   });
 }
@@ -2355,3 +2555,5 @@ showExcerpt();
 setAuthMode("signin");
 initializeAuth();
 setInterval(checkDailyReminder, 30000);
+refreshDailySlips();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshDailySlips(); });
